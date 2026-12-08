@@ -3,8 +3,11 @@ from pathlib import Path
 import sqlite3
 from typing import Generator
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, ConfigDict
+
+from auth import create_access_token, make_auth_dependencies, verify_password
 
 # Resolve SQLite database path relative to this file (backend/substitutions.db)
 DB_PATH = Path(__file__).resolve().parent / "substitutions.db"
@@ -147,6 +150,16 @@ def get_db() -> Generator[sqlite3.Connection, None, None]:
         conn.close()
 
 
+get_current_user, require_admin, require_teacher = make_auth_dependencies(get_db)
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str
+    password: str
+
+
 def init_db() -> None:
     """Create all database tables if they do not already exist."""
     conn = get_db_connection()
@@ -195,3 +208,37 @@ def health_check():
     finally:
         if conn is not None:
             conn.close()
+
+
+@app.post("/api/auth/login")
+def login(payload: LoginRequest, db: sqlite3.Connection = Depends(get_db)):
+    """Authenticate a user by email and password and issue a signed bearer token."""
+    normalized_email = payload.email.strip().lower()
+    row = db.execute(
+        "SELECT id, email, password_hash, full_name, role FROM users WHERE email = ?;",
+        (normalized_email,),
+    ).fetchone()
+
+    if row is None or not verify_password(payload.password, row["password_hash"]):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+        )
+
+    token = create_access_token(user_id=row["id"], role=row["role"])
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": row["id"],
+            "name": row["full_name"],
+            "email": row["email"],
+            "role": row["role"],
+        },
+    }
+
+
+@app.get("/api/auth/me")
+def get_me(current_user: dict = Depends(get_current_user)):
+    """Return the authenticated user's profile."""
+    return current_user
