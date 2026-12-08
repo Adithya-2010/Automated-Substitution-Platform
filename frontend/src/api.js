@@ -81,3 +81,38 @@ export async function login(email, password) {
 export async function getCurrentUser() {
   return apiRequest("/api/auth/me", { method: "GET" });
 }
+
+export async function uploadMasterTimetable(file) {
+  const formData = new FormData();
+  formData.append("file", file);
+  return apiRequest("/api/timetable/import", {
+    method: "POST",
+    body: formData,
+  });
+}
+
+export async function getMasterTimetable() {
+  return apiRequest("/api/timetable/master", { method: "GET" });
+}
+
+export async function getHolidays() {
+  return apiRequest("/api/holidays", { method: "GET" });
+}
+
+export async function saveHoliday(holidayDate, description) {
+  return apiRequest("/api/holidays", {
+    method: "POST",
+    body: JSON.stringify({ holiday_date: holidayDate, description }),
+  });
+}
+
+export async function deleteHoliday(holidayDate) {
+  return apiRequest(`/api/holidays/${encodeURIComponent(holidayDate)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function getDailyTimetable(dateStr) {
+  const query = dateStr ? `?date=${encodeURIComponent(dateStr)}` : "";
+  return apiRequest(`/api/timetable/daily${query}`, { method: "GET" });
+}

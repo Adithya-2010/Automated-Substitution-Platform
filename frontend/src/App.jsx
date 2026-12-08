@@ -5,8 +5,10 @@ import {
   getToken,
   setUnauthorizedHandler,
 } from "./api";
+import DailyTimetablePage from "./components/DailyTimetablePage";
 import LoginPage from "./components/LoginPage";
 import Navbar from "./components/Navbar";
+import TimetableSetupPage from "./components/TimetableSetupPage";
 
 const TAB_PLACEHOLDERS = {
   timetable: {
@@ -142,20 +144,27 @@ export default function App() {
       />
 
       <main className="main-container">
-        <section className="card">
-          <div className="card-header">
-            <div>
-              <h1 className="card-title">{currentView.title}</h1>
-              <p className="card-subtitle">{currentView.description}</p>
+        {activeTab === "timetable-holidays" && user.role === "ADMIN" ? (
+          <TimetableSetupPage />
+        ) : activeTab === "timetable" && user.role === "TEACHER" ? (
+          <DailyTimetablePage />
+        ) : (
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h1 className="card-title">{currentView.title}</h1>
+                <p className="card-subtitle">{currentView.description}</p>
+              </div>
+              <span className="badge badge-neutral">{currentView.sprint}</span>
             </div>
-            <span className="badge badge-neutral">{currentView.sprint}</span>
-          </div>
 
-          <div className="placeholder-note">
-            Placeholder view for <strong>{currentView.title}</strong>. This
-            section will be wired to its API endpoints in {currentView.sprint}.
-          </div>
-        </section>
+            <div className="placeholder-note">
+              Placeholder view for <strong>{currentView.title}</strong>. This
+              section will be wired to its API endpoints in {currentView.sprint}
+              .
+            </div>
+          </section>
+        )}
       </main>
     </div>
   );
