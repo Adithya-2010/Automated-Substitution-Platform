@@ -82,9 +82,11 @@ CREATE TABLE IF NOT EXISTS class_requests (
     teacher_id INTEGER NOT NULL,
     grade TEXT NOT NULL,
     section TEXT NOT NULL,
-    notes TEXT,
-    status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'FULFILLED', 'CANCELLED')),
+    subject TEXT NOT NULL,
+    reason TEXT,
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'CLOSED')),
     created_at TEXT NOT NULL,
+    closed_at TEXT,
     FOREIGN KEY (teacher_id) REFERENCES users(id)
 );
 
@@ -194,6 +196,15 @@ class LeaveReviewRequest(BaseModel):
     admin_remarks: str | None = None
 
 
+class ClassRequestCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    grade: str
+    section: str
+    subject: str
+    reason: str | None = None
+
+
 def init_db() -> None:
     """Create all database tables if they do not already exist."""
     conn = get_db_connection()
@@ -207,6 +218,18 @@ def init_db() -> None:
             row_count = conn.execute("SELECT COUNT(*) FROM leave_requests;").fetchone()[0]
             if row_count == 0:
                 conn.execute("DROP TABLE leave_requests;")
+
+        class_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(class_requests);").fetchall()
+        }
+        if class_cols and (
+            "request_date" in class_cols
+            or "closed_at" not in class_cols
+            or "subject" not in class_cols
+        ):
+            conn.execute("DROP TABLE class_requests;")
+
         conn.executescript(SCHEMA_SQL)
         conn.commit()
     finally:
@@ -871,3 +894,189 @@ def review_leave_request(
         (leave_id,),
     ).fetchone()
     return _serialize_leave_row(updated)
+
+
+@app.post("/api/class-requests", status_code=status.HTTP_201_CREATED)
+def create_class_request(
+    payload: ClassRequestCreate,
+    current_user: dict = Depends(require_teacher),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Submit a standing/open extra-class request for the authenticated teacher."""
+    grade = payload.grade.strip()
+    section = payload.section.strip()
+    subject = payload.subject.strip()
+    if not grade or not section or not subject:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="grade, section, and subject are required.",
+        )
+
+    cleaned_reason = (payload.reason or "").strip() or None
+    if cleaned_reason and len(cleaned_reason) > 300:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Reason must be 300 characters or fewer.",
+        )
+
+    dup_req = db.execute(
+        """
+        SELECT id FROM class_requests
+        WHERE teacher_id = ?
+          AND LOWER(grade) = LOWER(?)
+          AND LOWER(section) = LOWER(?)
+          AND LOWER(subject) = LOWER(?)
+          AND status = 'OPEN';
+        """,
+        (current_user["id"], grade, section, subject),
+    ).fetchone()
+    if dup_req is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You already have an OPEN class request for this grade, section, and subject.",
+        )
+
+    created_at = datetime.now(timezone.utc).isoformat()
+    cursor = db.execute(
+        """
+        INSERT INTO class_requests (
+            teacher_id,
+            grade,
+            section,
+            subject,
+            reason,
+            status,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?, 'OPEN', ?);
+        """,
+        (
+            current_user["id"],
+            grade,
+            section,
+            subject,
+            cleaned_reason,
+            created_at,
+        ),
+    )
+    db.commit()
+
+    created = db.execute(
+        "SELECT * FROM class_requests WHERE id = ?;",
+        (cursor.lastrowid,),
+    ).fetchone()
+    return dict(created)
+
+
+@app.get("/api/class-requests/my")
+def get_my_class_requests(
+    current_user: dict = Depends(require_teacher),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return all class requests for the authenticated teacher (OPEN first, then newest)."""
+    rows = db.execute(
+        """
+        SELECT *
+        FROM class_requests
+        WHERE teacher_id = ?
+        ORDER BY CASE WHEN status = 'OPEN' THEN 0 ELSE 1 END ASC,
+                 created_at DESC,
+                 id DESC;
+        """,
+        (current_user["id"],),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.get("/api/class-requests")
+def list_all_class_requests(
+    request_status: str = Query(default="OPEN", alias="status"),
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return class requests joined with teacher details, defaulting to OPEN."""
+    normalized = request_status.strip().upper()
+    if normalized not in ("OPEN", "CLOSED", "ALL"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="status must be OPEN, CLOSED, or ALL.",
+        )
+
+    base_query = """
+        SELECT
+            cr.*,
+            u.full_name AS teacher_name,
+            u.email AS teacher_email
+        FROM class_requests cr
+        JOIN users u ON u.id = cr.teacher_id
+    """
+    params: list = []
+
+    if normalized != "ALL":
+        base_query += " WHERE cr.status = ?"
+        params.append(normalized)
+
+    base_query += (
+        " ORDER BY CASE WHEN cr.status = 'OPEN' THEN 0 ELSE 1 END ASC,"
+        " cr.created_at DESC, cr.id DESC;"
+    )
+    rows = db.execute(base_query, params).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.patch("/api/class-requests/{request_id}/close")
+def close_class_request(
+    request_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Close an OPEN class request (allowed for the owning teacher or an admin)."""
+    existing = db.execute(
+        "SELECT * FROM class_requests WHERE id = ?;",
+        (request_id,),
+    ).fetchone()
+    if existing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Record not found",
+        )
+
+    is_owner = existing["teacher_id"] == current_user["id"]
+    is_admin = current_user["role"] == "ADMIN"
+    if not is_owner and not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to close this class request.",
+        )
+
+    if existing["status"] != "OPEN":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Class request is already closed.",
+        )
+
+    closed_at = datetime.now(timezone.utc).isoformat()
+    db.execute(
+        """
+        UPDATE class_requests
+        SET status = 'CLOSED',
+            closed_at = ?
+        WHERE id = ?;
+        """,
+        (closed_at, request_id),
+    )
+    db.commit()
+
+    updated = db.execute(
+        """
+        SELECT
+            cr.*,
+            u.full_name AS teacher_name,
+            u.email AS teacher_email
+        FROM class_requests cr
+        JOIN users u ON u.id = cr.teacher_id
+        WHERE cr.id = ?;
+        """,
+        (request_id,),
+    ).fetchone()
+    return dict(updated)

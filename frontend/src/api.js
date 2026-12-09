@@ -148,3 +148,32 @@ export async function reviewLeaveRequest(leaveId, status, adminRemarks) {
     }),
   });
 }
+
+export async function createClassRequest(payload) {
+  return apiRequest("/api/class-requests", {
+    method: "POST",
+    body: JSON.stringify({
+      grade: payload.grade,
+      section: payload.section,
+      subject: payload.subject,
+      reason: payload.reason || null,
+    }),
+  });
+}
+
+export async function getMyClassRequests() {
+  return apiRequest("/api/class-requests/my", { method: "GET" });
+}
+
+export async function getAllClassRequests(statusFilter = "OPEN") {
+  const query = statusFilter
+    ? `?status=${encodeURIComponent(statusFilter)}`
+    : "";
+  return apiRequest(`/api/class-requests${query}`, { method: "GET" });
+}
+
+export async function closeClassRequest(requestId) {
+  return apiRequest(`/api/class-requests/${requestId}/close`, {
+    method: "PATCH",
+  });
+}

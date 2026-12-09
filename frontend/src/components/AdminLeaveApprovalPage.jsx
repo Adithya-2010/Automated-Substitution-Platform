@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
-import { getAllLeaves, reviewLeaveRequest } from "../api";
+import {
+  closeClassRequest,
+  getAllClassRequests,
+  getAllLeaves,
+  reviewLeaveRequest,
+} from "../api";
 
-const FILTER_OPTIONS = ["PENDING", "APPROVED", "REJECTED", "ALL"];
+const LEAVE_FILTERS = ["PENDING", "APPROVED", "REJECTED", "ALL"];
+const CLASS_REQUEST_FILTERS = ["OPEN", "CLOSED", "ALL"];
 
 const LEAVE_TYPE_LABELS = {
   FULL_DAY: "Full Day",
@@ -10,39 +16,57 @@ const LEAVE_TYPE_LABELS = {
   PLANNED: "Full Day",
 };
 
-function getStatusBadgeClass(status) {
+function getLeaveStatusBadgeClass(status) {
   if (status === "APPROVED") return "badge-approved";
   if (status === "REJECTED") return "badge-rejected";
   return "badge-pending";
 }
 
+function getClassStatusBadgeClass(status) {
+  return status === "OPEN" ? "badge-approved" : "badge-non-instructional";
+}
+
+function formatIsoDate(isoString) {
+  if (!isoString) return "—";
+  return isoString.slice(0, 10);
+}
+
 export default function AdminLeaveApprovalPage() {
-  const [statusFilter, setStatusFilter] = useState("PENDING");
-  const [leaves, setLeaves] = useState([]);
+  const [activeQueue, setActiveQueue] = useState("leaves");
+  const [leaveFilter, setLeaveFilter] = useState("PENDING");
+  const [classFilter, setClassFilter] = useState("OPEN");
+  const [items, setItems] = useState([]);
   const [remarksById, setRemarksById] = useState({});
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
   const [actionMessage, setActionMessage] = useState("");
   const [processingId, setProcessingId] = useState(null);
 
-  async function loadLeaves(filterValue) {
+  const currentFilter = activeQueue === "leaves" ? leaveFilter : classFilter;
+  const filterOptions =
+    activeQueue === "leaves" ? LEAVE_FILTERS : CLASS_REQUEST_FILTERS;
+
+  async function loadQueue(queue, filterValue) {
     setIsLoading(true);
     setError("");
     try {
-      const data = await getAllLeaves(filterValue);
-      setLeaves(data);
+      const data =
+        queue === "leaves"
+          ? await getAllLeaves(filterValue)
+          : await getAllClassRequests(filterValue);
+      setItems(data);
     } catch (err) {
-      setError(err.message || "Failed to load leave requests.");
+      setError(err.message || "Failed to load requests.");
     } finally {
       setIsLoading(false);
     }
   }
 
   useEffect(() => {
-    loadLeaves(statusFilter);
-  }, [statusFilter]);
+    loadQueue(activeQueue, currentFilter);
+  }, [activeQueue, currentFilter]);
 
-  async function handleReview(leaveId, decision) {
+  async function handleReviewLeave(leaveId, decision) {
     setError("");
     setActionMessage("");
     setProcessingId(leaveId);
@@ -51,9 +75,25 @@ export default function AdminLeaveApprovalPage() {
       const remark = (remarksById[leaveId] || "").trim();
       await reviewLeaveRequest(leaveId, decision, remark);
       setActionMessage(`Leave request #${leaveId} marked as ${decision}.`);
-      await loadLeaves(statusFilter);
+      await loadQueue(activeQueue, currentFilter);
     } catch (err) {
       setError(err.message || "Could not update leave request.");
+    } finally {
+      setProcessingId(null);
+    }
+  }
+
+  async function handleCloseClassRequest(requestId) {
+    setError("");
+    setActionMessage("");
+    setProcessingId(requestId);
+
+    try {
+      await closeClassRequest(requestId);
+      setActionMessage(`Class request #${requestId} closed.`);
+      await loadQueue(activeQueue, currentFilter);
+    } catch (err) {
+      setError(err.message || "Could not close class request.");
     } finally {
       setProcessingId(null);
     }
@@ -63,30 +103,73 @@ export default function AdminLeaveApprovalPage() {
     <section className="card">
       <div className="card-header">
         <div>
-          <h1 className="card-title">Leave Approvals</h1>
+          <h1 className="card-title">
+            {activeQueue === "leaves"
+              ? "Leave Approvals"
+              : "Open Class Requests"}
+          </h1>
           <p className="card-subtitle">
-            Review teacher leave requests and record approval or rejection
-            remarks.
+            {activeQueue === "leaves"
+              ? "Review teacher leave requests and record approval or rejection remarks."
+              : "View and manage standing extra-class requests across all teachers."}
           </p>
         </div>
 
-        <div className="filter-tabs" role="tablist" aria-label="Filter leaves">
-          {FILTER_OPTIONS.map((option) => (
-            <button
-              key={option}
-              type="button"
-              role="tab"
-              aria-selected={statusFilter === option}
-              className={`nav-tab ${statusFilter === option ? "active" : ""}`}
-              onClick={() => {
-                setActionMessage("");
-                setStatusFilter(option);
-              }}
-            >
-              {option}
-            </button>
-          ))}
+        <div className="filter-tabs" role="tablist" aria-label="Request queue">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeQueue === "leaves"}
+            className={`nav-tab ${activeQueue === "leaves" ? "active" : ""}`}
+            onClick={() => {
+              setActionMessage("");
+              setActiveQueue("leaves");
+            }}
+          >
+            Leave Requests
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeQueue === "class-requests"}
+            className={`nav-tab ${
+              activeQueue === "class-requests" ? "active" : ""
+            }`}
+            onClick={() => {
+              setActionMessage("");
+              setActiveQueue("class-requests");
+            }}
+          >
+            Class Requests
+          </button>
         </div>
+      </div>
+
+      <div
+        className="filter-tabs"
+        role="tablist"
+        aria-label="Filter status"
+        style={{ marginBottom: "1rem" }}
+      >
+        {filterOptions.map((option) => (
+          <button
+            key={option}
+            type="button"
+            role="tab"
+            aria-selected={currentFilter === option}
+            className={`nav-tab ${currentFilter === option ? "active" : ""}`}
+            onClick={() => {
+              setActionMessage("");
+              if (activeQueue === "leaves") {
+                setLeaveFilter(option);
+              } else {
+                setClassFilter(option);
+              }
+            }}
+          >
+            {option}
+          </button>
+        ))}
       </div>
 
       {error && (
@@ -106,32 +189,126 @@ export default function AdminLeaveApprovalPage() {
       )}
 
       {isLoading ? (
-        <p className="muted-text">Loading leave requests...</p>
-      ) : leaves.length === 0 ? (
+        <p className="muted-text">Loading requests...</p>
+      ) : items.length === 0 ? (
         <div className="empty-state">
-          No leave requests found for filter: <strong>{statusFilter}</strong>.
+          No {activeQueue === "leaves" ? "leave" : "class"} requests found for
+          filter: <strong>{currentFilter}</strong>.
         </div>
       ) : (
         <div className="leave-card-list">
-          {leaves.map((item) => {
-            const isPending =
-              item.status === "PENDING" || item.status === "PENDING_APPROVAL";
+          {items.map((item) => {
             const isBusy = processingId === item.id;
 
+            if (activeQueue === "leaves") {
+              const isPending =
+                item.status === "PENDING" || item.status === "PENDING_APPROVAL";
+
+              return (
+                <article key={`leave-${item.id}`} className="leave-card">
+                  <div className="leave-card-top">
+                    <div>
+                      <strong>{item.teacher_name}</strong>{" "}
+                      <span className="muted-text">({item.teacher_email})</span>
+                      <div
+                        className="muted-text"
+                        style={{ marginTop: "0.2rem" }}
+                      >
+                        Date: <strong>{item.leave_date}</strong> · Type:{" "}
+                        <strong>
+                          {LEAVE_TYPE_LABELS[item.leave_type] ||
+                            item.leave_type}
+                        </strong>
+                      </div>
+                    </div>
+                    <span
+                      className={`badge ${getLeaveStatusBadgeClass(
+                        item.status
+                      )}`}
+                    >
+                      {item.status}
+                    </span>
+                  </div>
+
+                  <div>
+                    <span className="muted-text">Reason: </span>
+                    <span>{item.reason || "No reason provided"}</span>
+                  </div>
+
+                  {isPending ? (
+                    <div className="leave-card-actions">
+                      <div className="form-field">
+                        <label
+                          className="form-label"
+                          htmlFor={`remark-${item.id}`}
+                        >
+                          Admin Remarks (Optional)
+                        </label>
+                        <input
+                          id={`remark-${item.id}`}
+                          type="text"
+                          className="form-input"
+                          value={remarksById[item.id] || ""}
+                          onChange={(e) =>
+                            setRemarksById((prev) => ({
+                              ...prev,
+                              [item.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="Optional note for the teacher..."
+                          disabled={isBusy}
+                        />
+                      </div>
+
+                      <div className="button-row">
+                        <button
+                          type="button"
+                          className="btn btn-success"
+                          disabled={isBusy}
+                          onClick={() => handleReviewLeave(item.id, "APPROVED")}
+                        >
+                          {isBusy ? "Saving..." : "Approve"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger"
+                          disabled={isBusy}
+                          onClick={() => handleReviewLeave(item.id, "REJECTED")}
+                        >
+                          {isBusy ? "Saving..." : "Reject"}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    item.admin_remarks && (
+                      <div>
+                        <span className="muted-text">Admin Remarks: </span>
+                        <span>{item.admin_remarks}</span>
+                      </div>
+                    )
+                  )}
+                </article>
+              );
+            }
+
             return (
-              <article key={item.id} className="leave-card">
+              <article key={`class-${item.id}`} className="leave-card">
                 <div className="leave-card-top">
                   <div>
                     <strong>{item.teacher_name}</strong>{" "}
                     <span className="muted-text">({item.teacher_email})</span>
                     <div className="muted-text" style={{ marginTop: "0.2rem" }}>
-                      Date: <strong>{item.leave_date}</strong> · Type:{" "}
+                      Class:{" "}
                       <strong>
-                        {LEAVE_TYPE_LABELS[item.leave_type] || item.leave_type}
-                      </strong>
+                        {item.grade} - {item.section}
+                      </strong>{" "}
+                      · Subject: <strong>{item.subject}</strong> · Opened:{" "}
+                      <strong>{formatIsoDate(item.created_at)}</strong>
                     </div>
                   </div>
-                  <span className={`badge ${getStatusBadgeClass(item.status)}`}>
+                  <span
+                    className={`badge ${getClassStatusBadgeClass(item.status)}`}
+                  >
                     {item.status}
                   </span>
                 </div>
@@ -141,57 +318,21 @@ export default function AdminLeaveApprovalPage() {
                   <span>{item.reason || "No reason provided"}</span>
                 </div>
 
-                {isPending ? (
-                  <div className="leave-card-actions">
-                    <div className="form-field">
-                      <label
-                        className="form-label"
-                        htmlFor={`remark-${item.id}`}
-                      >
-                        Admin Remarks (Optional)
-                      </label>
-                      <input
-                        id={`remark-${item.id}`}
-                        type="text"
-                        className="form-input"
-                        value={remarksById[item.id] || ""}
-                        onChange={(e) =>
-                          setRemarksById((prev) => ({
-                            ...prev,
-                            [item.id]: e.target.value,
-                          }))
-                        }
-                        placeholder="Optional note for the teacher..."
-                        disabled={isBusy}
-                      />
-                    </div>
-
-                    <div className="button-row">
-                      <button
-                        type="button"
-                        className="btn btn-success"
-                        disabled={isBusy}
-                        onClick={() => handleReview(item.id, "APPROVED")}
-                      >
-                        {isBusy ? "Saving..." : "Approve"}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-danger"
-                        disabled={isBusy}
-                        onClick={() => handleReview(item.id, "REJECTED")}
-                      >
-                        {isBusy ? "Saving..." : "Reject"}
-                      </button>
-                    </div>
+                {item.status === "OPEN" ? (
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-danger-outline"
+                      disabled={isBusy}
+                      onClick={() => handleCloseClassRequest(item.id)}
+                    >
+                      {isBusy ? "Closing..." : "Close"}
+                    </button>
                   </div>
                 ) : (
-                  item.admin_remarks && (
-                    <div>
-                      <span className="muted-text">Admin Remarks: </span>
-                      <span>{item.admin_remarks}</span>
-                    </div>
-                  )
+                  <div className="muted-text">
+                    Closed on {formatIsoDate(item.closed_at)}
+                  </div>
                 )}
               </article>
             );

@@ -9,6 +9,7 @@ import AdminLeaveApprovalPage from "./components/AdminLeaveApprovalPage";
 import DailyTimetablePage from "./components/DailyTimetablePage";
 import LoginPage from "./components/LoginPage";
 import Navbar from "./components/Navbar";
+import TeacherClassRequestPage from "./components/TeacherClassRequestPage";
 import TeacherLeavePage from "./components/TeacherLeavePage";
 import TimetableSetupPage from "./components/TimetableSetupPage";
 
@@ -154,6 +155,8 @@ export default function App() {
           <DailyTimetablePage />
         ) : activeTab === "request-leave" && user.role === "TEACHER" ? (
           <TeacherLeavePage />
+        ) : activeTab === "class-request" && user.role === "TEACHER" ? (
+          <TeacherClassRequestPage />
         ) : (
           <section className="card">
             <div className="card-header">
