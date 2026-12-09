@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { createLeaveRequest, getMyLeaves } from "../api";
+import { createLeaveRequest, createUnplannedLeave, getMyLeaves } from "../api";
 
 const LEAVE_TYPE_LABELS = {
   FULL_DAY: "Full Day",
@@ -10,11 +10,20 @@ const LEAVE_TYPE_LABELS = {
 
 function getStatusBadgeClass(status) {
   if (status === "APPROVED") return "badge-approved";
+  if (status === "AUTO_ACTIVE") return "badge-instructional";
   if (status === "REJECTED") return "badge-rejected";
   return "badge-pending";
 }
 
+function getStatusLabel(item) {
+  if (item.status === "AUTO_ACTIVE" || item.is_unplanned === 1) {
+    return "UNPLANNED (AUTO-ACTIVE)";
+  }
+  return item.status;
+}
+
 export default function TeacherLeavePage() {
+  const [mode, setMode] = useState("planned"); // "planned" | "unplanned"
   const [leaveDate, setLeaveDate] = useState("");
   const [leaveType, setLeaveType] = useState("FULL_DAY");
   const [reason, setReason] = useState("");
@@ -50,8 +59,19 @@ export default function TeacherLeavePage() {
     setIsSubmitting(true);
 
     try {
-      await createLeaveRequest(leaveDate, leaveType, reason.trim());
-      setSubmitSuccess(`Leave request submitted for ${leaveDate}.`);
+      if (mode === "planned") {
+        await createLeaveRequest(leaveDate, leaveType, reason.trim());
+        setSubmitSuccess(`Planned leave request submitted for ${leaveDate}.`);
+      } else {
+        const res = await createUnplannedLeave(
+          leaveDate,
+          leaveType,
+          reason.trim()
+        );
+        setSubmitSuccess(
+          `Urgent unplanned leave notice activated for ${leaveDate} (${res.generated_count ?? 0} substitution slot(s) queued for Admin).`
+        );
+      }
       setLeaveDate("");
       setLeaveType("FULL_DAY");
       setReason("");
@@ -68,13 +88,60 @@ export default function TeacherLeavePage() {
       <section className="card">
         <div className="card-header">
           <div>
-            <h1 className="card-title">Request Planned Leave</h1>
+            <h1 className="card-title">
+              {mode === "planned"
+                ? "Request Planned Leave"
+                : "Unplanned / Emergency Leave Notice"}
+            </h1>
             <p className="card-subtitle">
-              Submit a leave request for administrator approval. Weekends and
-              declared holidays are blocked.
+              {mode === "planned"
+                ? "Submit a planned leave request for administrator approval. Weekends and declared holidays are blocked."
+                : "Report an urgent absence. Unplanned leaves activate immediately without waiting for approval."}
             </p>
           </div>
+
+          <div className="filter-tabs" role="tablist" aria-label="Leave mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "planned"}
+              className={`nav-tab ${mode === "planned" ? "active" : ""}`}
+              onClick={() => {
+                setMode("planned");
+                setSubmitError("");
+                setSubmitSuccess("");
+              }}
+            >
+              Planned Leave Request
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "unplanned"}
+              className={`nav-tab ${mode === "unplanned" ? "active" : ""}`}
+              onClick={() => {
+                setMode("unplanned");
+                setSubmitError("");
+                setSubmitSuccess("");
+              }}
+            >
+              Unplanned / Emergency Leave Notice
+            </button>
+          </div>
         </div>
+
+        {mode === "unplanned" && (
+          <div
+            className="alert-warning"
+            role="note"
+            style={{ marginBottom: "1rem" }}
+          >
+            <strong>Immediate Activation:</strong> Unplanned Leave Notices
+            bypass approval, enter <strong>AUTO-ACTIVE</strong> immediately,
+            generate draft substitutions, and alert all Administrators for
+            post-facto audit acknowledgement.
+          </div>
+        )}
 
         <form className="form-stack" onSubmit={handleSubmit}>
           {submitError && (
@@ -131,17 +198,27 @@ export default function TeacherLeavePage() {
               maxLength={300}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="Briefly describe the reason for your leave..."
+              placeholder={
+                mode === "planned"
+                  ? "Briefly describe the reason for your planned leave..."
+                  : "Optional note (e.g., sudden illness, family emergency)..."
+              }
             />
           </div>
 
           <div>
             <button
               type="submit"
-              className="btn btn-primary"
+              className={`btn ${
+                mode === "unplanned" ? "btn-danger" : "btn-primary"
+              }`}
               disabled={isSubmitting}
             >
-              {isSubmitting ? "Submitting..." : "Submit Leave Request"}
+              {isSubmitting
+                ? "Submitting..."
+                : mode === "planned"
+                  ? "Submit Leave Request"
+                  : "Submit Urgent Unplanned Leave"}
             </button>
           </div>
         </form>
@@ -150,9 +227,10 @@ export default function TeacherLeavePage() {
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">My Leave Requests</h2>
+            <h2 className="card-title">My Leave History</h2>
             <p className="card-subtitle">
-              Track approval status and administrator remarks.
+              Track planned approvals, auto-active unplanned notices, and
+              administrator remarks.
             </p>
           </div>
         </div>
@@ -195,10 +273,17 @@ export default function TeacherLeavePage() {
                       <span
                         className={`badge ${getStatusBadgeClass(item.status)}`}
                       >
-                        {item.status}
+                        {getStatusLabel(item)}
                       </span>
                     </td>
-                    <td>{item.admin_remarks || "—"}</td>
+                    <td>
+                      {item.admin_remarks ||
+                        (item.status === "AUTO_ACTIVE"
+                          ? item.admin_acknowledged === 1
+                            ? "Audit Acknowledged ✓"
+                            : "Pending Audit Ack"
+                          : "—")}
+                    </td>
                   </tr>
                 ))}
               </tbody>

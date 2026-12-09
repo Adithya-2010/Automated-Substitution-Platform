@@ -56,7 +56,9 @@ CREATE TABLE IF NOT EXISTS leave_requests (
     status TEXT NOT NULL CHECK (
         status IN ('PENDING', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'AUTO_ACTIVE')
     ),
+    is_unplanned INTEGER NOT NULL DEFAULT 0,
     admin_acknowledged INTEGER NOT NULL DEFAULT 0,
+    admin_acknowledged_at TEXT,
     admin_remarks TEXT,
     reviewed_by INTEGER,
     reviewed_at TEXT,
@@ -318,6 +320,8 @@ def init_db() -> None:
             )
 
         for alter_stmt in (
+            "ALTER TABLE leave_requests ADD COLUMN is_unplanned INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE leave_requests ADD COLUMN admin_acknowledged_at TEXT;",
             "ALTER TABLE substitutions ADD COLUMN is_published INTEGER DEFAULT 0;",
             "ALTER TABLE substitutions ADD COLUMN published_at TEXT;",
         ):
@@ -753,7 +757,7 @@ def get_daily_timetable(
             """
             SELECT leave_type
             FROM leave_requests
-            WHERE teacher_id = ? AND start_date = ? AND status = 'APPROVED';
+            WHERE teacher_id = ? AND start_date = ? AND status IN ('APPROVED', 'AUTO_ACTIVE');
             """,
             (current_user["id"], date_str),
         ).fetchall():
@@ -956,13 +960,13 @@ def get_weekly_timetable(
         is_holiday = day_str in holiday_map
         holiday_name = holiday_map.get(day_str)
 
-        # Approved leaves on this date: teacher_id -> set of covered periods
+        # Approved or auto-active leaves on this date: teacher_id -> set of covered periods
         leave_periods_by_teacher: dict[int, set[int]] = {}
         for lr in db.execute(
             """
             SELECT teacher_id, leave_type
             FROM leave_requests
-            WHERE start_date = ? AND status = 'APPROVED';
+            WHERE start_date = ? AND status IN ('APPROVED', 'AUTO_ACTIVE');
             """,
             (day_str,),
         ).fetchall():
@@ -1142,7 +1146,7 @@ def create_leave_request(
         SELECT id FROM leave_requests
         WHERE teacher_id = ?
           AND start_date = ?
-          AND status IN ('PENDING', 'PENDING_APPROVAL', 'APPROVED');
+          AND status IN ('PENDING', 'PENDING_APPROVAL', 'APPROVED', 'AUTO_ACTIVE');
         """,
         (current_user["id"], date_str),
     ).fetchone()
@@ -1206,6 +1210,120 @@ def create_leave_request(
     return _serialize_leave_row(created)
 
 
+@app.post("/api/leaves/unplanned", status_code=status.HTTP_201_CREATED)
+def create_unplanned_leave(
+    payload: LeaveCreate,
+    current_user: dict = Depends(require_teacher),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Submit an urgent unplanned leave notice (auto-active immediately, triggers engine & admin alert)."""
+    try:
+        target_date = dt_date.fromisoformat(payload.leave_date.strip())
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid leave_date format. Expected YYYY-MM-DD.",
+        ) from exc
+
+    date_str = target_date.isoformat()
+    if target_date.isoweekday() >= 6:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Cannot submit leave on a weekend ({target_date.strftime('%A')}).",
+        )
+
+    holiday = db.execute(
+        "SELECT holiday_date, label FROM holidays WHERE holiday_date = ?;",
+        (date_str,),
+    ).fetchone()
+    if holiday is not None:
+        label = holiday["label"] or "Declared Holiday"
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Cannot submit leave on a declared holiday ({label}).",
+        )
+
+    existing = db.execute(
+        """
+        SELECT id FROM leave_requests
+        WHERE teacher_id = ?
+          AND start_date = ?
+          AND status IN ('PENDING', 'PENDING_APPROVAL', 'APPROVED', 'AUTO_ACTIVE');
+        """,
+        (current_user["id"], date_str),
+    ).fetchone()
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You already have a pending or active leave on this date.",
+        )
+
+    cleaned_reason = (payload.reason or "").strip() or None
+    if cleaned_reason and len(cleaned_reason) > 300:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Reason must be 300 characters or fewer.",
+        )
+
+    scope = (
+        "FULL_DAY"
+        if payload.leave_type in ("FULL_DAY", "PLANNED")
+        else "SPECIFIC_PERIODS"
+    )
+    created_at = datetime.now(timezone.utc).isoformat()
+
+    cursor = db.execute(
+        """
+        INSERT INTO leave_requests (
+            teacher_id,
+            leave_type,
+            scope,
+            start_date,
+            end_date,
+            reason,
+            status,
+            is_unplanned,
+            admin_acknowledged,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, 'AUTO_ACTIVE', 1, 0, ?);
+        """,
+        (
+            current_user["id"],
+            payload.leave_type,
+            scope,
+            date_str,
+            date_str,
+            cleaned_reason,
+            created_at,
+        ),
+    )
+    leave_id = cursor.lastrowid
+    db.commit()
+
+    generated = generate_substitutions_for_leave(db, leave_id)
+
+    reason_suffix = f" Reason: {cleaned_reason}" if cleaned_reason else ""
+    notify_all_admins(
+        db=db,
+        title="Urgent: Unplanned Leave Notice",
+        message=(
+            f"{current_user['name']} filed an unplanned {payload.leave_type} leave "
+            f"for {date_str}.{reason_suffix}"
+        ),
+        notif_type="UNPLANNED_LEAVE",
+    )
+    db.commit()
+
+    created = db.execute(
+        "SELECT * FROM leave_requests WHERE id = ?;",
+        (leave_id,),
+    ).fetchone()
+    result = _serialize_leave_row(created)
+    result["generated_count"] = len(generated)
+    return result
+
+
 @app.get("/api/leaves/my")
 def get_my_leaves(
     current_user: dict = Depends(require_teacher),
@@ -1243,10 +1361,10 @@ def list_all_leaves(
 
     if leave_status is not None:
         normalized = leave_status.strip().upper()
-        if normalized not in ("PENDING", "APPROVED", "REJECTED", "ALL"):
+        if normalized not in ("PENDING", "APPROVED", "REJECTED", "AUTO_ACTIVE", "ALL"):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="status must be PENDING, APPROVED, REJECTED, or ALL.",
+                detail="status must be PENDING, APPROVED, REJECTED, AUTO_ACTIVE, or ALL.",
             )
         if normalized != "ALL":
             base_query += " WHERE lr.status = ?"
@@ -1316,6 +1434,61 @@ def review_leave_request(
         message=f"Your leave request for {existing['start_date']} was {decision_label.lower()}.{remark_suffix}",
         notif_type="LEAVE_DECISION",
     )
+    db.commit()
+
+    updated = db.execute(
+        """
+        SELECT
+            lr.*,
+            u.full_name AS teacher_name,
+            u.email AS teacher_email
+        FROM leave_requests lr
+        JOIN users u ON u.id = lr.teacher_id
+        WHERE lr.id = ?;
+        """,
+        (leave_id,),
+    ).fetchone()
+    return _serialize_leave_row(updated)
+
+
+@app.patch("/api/leaves/{leave_id}/ack")
+def toggle_leave_audit_ack(
+    leave_id: int,
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Toggle post-facto Admin audit acknowledgement on a leave request."""
+    existing = db.execute(
+        "SELECT * FROM leave_requests WHERE id = ?;",
+        (leave_id,),
+    ).fetchone()
+    if existing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Record not found",
+        )
+
+    new_ack = 0 if existing["admin_acknowledged"] == 1 else 1
+    if new_ack == 1:
+        db.execute(
+            """
+            UPDATE leave_requests
+            SET admin_acknowledged = 1,
+                admin_acknowledged_at = CURRENT_TIMESTAMP
+            WHERE id = ?;
+            """,
+            (leave_id,),
+        )
+    else:
+        db.execute(
+            """
+            UPDATE leave_requests
+            SET admin_acknowledged = 0,
+                admin_acknowledged_at = NULL
+            WHERE id = ?;
+            """,
+            (leave_id,),
+        )
     db.commit()
 
     updated = db.execute(
@@ -1690,7 +1863,7 @@ def _evaluate_candidates_for_slot(
             """
             SELECT DISTINCT teacher_id
             FROM leave_requests
-            WHERE start_date = ? AND status = 'APPROVED';
+            WHERE start_date = ? AND status IN ('APPROVED', 'AUTO_ACTIVE');
             """,
             (sub_date,),
         ).fetchall()
@@ -1830,7 +2003,7 @@ def generate_substitutions_for_leave(
         "SELECT * FROM leave_requests WHERE id = ?;",
         (leave_id,),
     ).fetchone()
-    if leave is None or leave["status"] != "APPROVED":
+    if leave is None or leave["status"] not in ("APPROVED", "AUTO_ACTIVE"):
         return []
 
     sub_date = leave["start_date"]
@@ -2028,7 +2201,7 @@ def generate_substitutions_for_date(
         """
         SELECT id
         FROM leave_requests
-        WHERE start_date = ? AND status = 'APPROVED'
+        WHERE start_date = ? AND status IN ('APPROVED', 'AUTO_ACTIVE')
         ORDER BY id ASC;
         """,
         (date_str,),
@@ -2088,7 +2261,7 @@ def get_substitution_matrix(
         """
         SELECT teacher_id, leave_type
         FROM leave_requests
-        WHERE start_date = ? AND status = 'APPROVED';
+        WHERE start_date = ? AND status IN ('APPROVED', 'AUTO_ACTIVE');
         """,
         (date_str,),
     ).fetchall():
@@ -2672,7 +2845,7 @@ def get_analytics_summary(
         round((assigned_count / total_slots) * 100, 1) if total_slots > 0 else 100.0
     )
 
-    leave_clauses = ["status = 'APPROVED'"]
+    leave_clauses = ["status IN ('APPROVED', 'AUTO_ACTIVE')"]
     leave_params: list = []
     if start_iso:
         leave_clauses.append("start_date >= ?")

@@ -149,6 +149,17 @@ export async function createLeaveRequest(leaveDate, leaveType, reason) {
   });
 }
 
+export async function createUnplannedLeave(leaveDate, leaveType, reason) {
+  return apiRequest("/api/leaves/unplanned", {
+    method: "POST",
+    body: JSON.stringify({
+      leave_date: leaveDate,
+      leave_type: leaveType,
+      reason: reason || null,
+    }),
+  });
+}
+
 export async function getMyLeaves() {
   return apiRequest("/api/leaves/my", { method: "GET" });
 }
@@ -167,6 +178,12 @@ export async function reviewLeaveRequest(leaveId, status, adminRemarks) {
       status,
       admin_remarks: adminRemarks || null,
     }),
+  });
+}
+
+export async function acknowledgeUnplannedLeave(leaveId) {
+  return apiRequest(`/api/leaves/${leaveId}/ack`, {
+    method: "PATCH",
   });
 }
 

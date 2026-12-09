@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import {
+  acknowledgeUnplannedLeave,
   closeClassRequest,
   getAllClassRequests,
   getAllLeaves,
   reviewLeaveRequest,
 } from "../api";
 
-const LEAVE_FILTERS = ["PENDING", "APPROVED", "REJECTED", "ALL"];
+const LEAVE_FILTERS = ["PENDING", "AUTO_ACTIVE", "APPROVED", "REJECTED", "ALL"];
 const CLASS_REQUEST_FILTERS = ["OPEN", "CLOSED", "ALL"];
 
 const LEAVE_TYPE_LABELS = {
@@ -18,6 +19,7 @@ const LEAVE_TYPE_LABELS = {
 
 function getLeaveStatusBadgeClass(status) {
   if (status === "APPROVED") return "badge-approved";
+  if (status === "AUTO_ACTIVE") return "badge-instructional";
   if (status === "REJECTED") return "badge-rejected";
   return "badge-pending";
 }
@@ -94,6 +96,26 @@ export default function AdminLeaveApprovalPage() {
       await loadQueue(activeQueue, currentFilter);
     } catch (err) {
       setError(err.message || "Could not close class request.");
+    } finally {
+      setProcessingId(null);
+    }
+  }
+
+  async function handleAuditAck(leaveId) {
+    setError("");
+    setActionMessage("");
+    setProcessingId(leaveId);
+
+    try {
+      const updated = await acknowledgeUnplannedLeave(leaveId);
+      setActionMessage(
+        updated.admin_acknowledged === 1
+          ? `Unplanned leave #${leaveId} marked as Audit Acknowledged.`
+          : `Audit acknowledgement cleared for leave #${leaveId}.`
+      );
+      await loadQueue(activeQueue, currentFilter);
+    } catch (err) {
+      setError(err.message || "Could not update audit acknowledgement.");
     } finally {
       setProcessingId(null);
     }
@@ -203,13 +225,32 @@ export default function AdminLeaveApprovalPage() {
             if (activeQueue === "leaves") {
               const isPending =
                 item.status === "PENDING" || item.status === "PENDING_APPROVAL";
+              const isUnplanned =
+                item.is_unplanned === 1 || item.status === "AUTO_ACTIVE";
+              const isAuditAcked = item.admin_acknowledged === 1;
 
               return (
                 <article key={`leave-${item.id}`} className="leave-card">
                   <div className="leave-card-top">
                     <div>
-                      <strong>{item.teacher_name}</strong>{" "}
-                      <span className="muted-text">({item.teacher_email})</span>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "0.45rem",
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <strong>{item.teacher_name}</strong>
+                        <span className="muted-text">
+                          ({item.teacher_email})
+                        </span>
+                        {isUnplanned && (
+                          <span className="badge badge-rejected">
+                            UNPLANNED
+                          </span>
+                        )}
+                      </div>
                       <div
                         className="muted-text"
                         style={{ marginTop: "0.2rem" }}
@@ -226,7 +267,9 @@ export default function AdminLeaveApprovalPage() {
                         item.status
                       )}`}
                     >
-                      {item.status}
+                      {item.status === "AUTO_ACTIVE"
+                        ? "AUTO-ACTIVE"
+                        : item.status}
                     </span>
                   </div>
 
@@ -235,7 +278,24 @@ export default function AdminLeaveApprovalPage() {
                     <span>{item.reason || "No reason provided"}</span>
                   </div>
 
-                  {isPending ? (
+                  {isUnplanned ? (
+                    <div className="button-row">
+                      <button
+                        type="button"
+                        className={`btn ${
+                          isAuditAcked ? "btn-success" : "btn-secondary"
+                        }`}
+                        disabled={isBusy}
+                        onClick={() => handleAuditAck(item.id)}
+                      >
+                        {isBusy
+                          ? "Saving..."
+                          : isAuditAcked
+                            ? "Acknowledged ✓"
+                            : "Audit Ack"}
+                      </button>
+                    </div>
+                  ) : isPending ? (
                     <div className="leave-card-actions">
                       <div className="form-field">
                         <label
