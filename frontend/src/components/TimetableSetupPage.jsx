@@ -3,9 +3,34 @@ import {
   deleteHoliday,
   getHolidays,
   getMasterTimetable,
+  getTimetableOptions,
+  getWeeklyTimetable,
   saveHoliday,
   uploadMasterTimetable,
 } from "../api";
+import WeeklyTimetableGrid from "./WeeklyTimetableGrid";
+
+function toLocalIsoDate(dateObj) {
+  const year = dateObj.getFullYear();
+  const month = String(dateObj.getMonth() + 1).padStart(2, "0");
+  const day = String(dateObj.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function getDefaultWeekdayDate() {
+  const d = new Date();
+  const day = d.getDay();
+  if (day === 6) d.setDate(d.getDate() + 2);
+  else if (day === 0) d.setDate(d.getDate() + 1);
+  return toLocalIsoDate(d);
+}
+
+function shiftIsoDate(isoDate, deltaDays) {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  dt.setDate(dt.getDate() + deltaDays);
+  return toLocalIsoDate(dt);
+}
 
 const DAY_NAMES = {
   1: "Monday",
@@ -46,6 +71,67 @@ export default function TimetableSetupPage() {
   const [holidaySuccess, setHolidaySuccess] = useState("");
   const [isSavingHoliday, setIsSavingHoliday] = useState(false);
 
+  // Interactive Master Timetable Grid state
+  const [gridDate, setGridDate] = useState(getDefaultWeekdayDate);
+  const [filterMode, setFilterMode] = useState("teacher"); // "teacher" | "class"
+  const [options, setOptions] = useState({
+    grades: [],
+    sections: [],
+    subjects: [],
+    teachers: [],
+  });
+  const [selectedTeacherId, setSelectedTeacherId] = useState("");
+  const [selectedGrade, setSelectedGrade] = useState("");
+  const [selectedSection, setSelectedSection] = useState("");
+  const [weeklyData, setWeeklyData] = useState(null);
+  const [isLoadingWeekly, setIsLoadingWeekly] = useState(true);
+  const [weeklyError, setWeeklyError] = useState("");
+
+  async function loadOptions() {
+    try {
+      const data = await getTimetableOptions();
+      setOptions(data);
+      if (data.teachers?.length && !selectedTeacherId) {
+        setSelectedTeacherId(String(data.teachers[0].id));
+      }
+      if (data.grades?.length && !selectedGrade) {
+        setSelectedGrade(data.grades[0]);
+      }
+      if (data.sections?.length && !selectedSection) {
+        setSelectedSection(data.sections[0]);
+      }
+    } catch {
+      // Non-fatal; grid error banner handles fetch failures
+    }
+  }
+
+  async function loadWeeklyGrid() {
+    if (filterMode === "teacher" && !selectedTeacherId) {
+      setIsLoadingWeekly(false);
+      return;
+    }
+    if (filterMode === "class" && (!selectedGrade || !selectedSection)) {
+      setIsLoadingWeekly(false);
+      return;
+    }
+
+    setIsLoadingWeekly(true);
+    setWeeklyError("");
+    try {
+      const params =
+        filterMode === "teacher"
+          ? { date: gridDate, teacherId: selectedTeacherId }
+          : { date: gridDate, grade: selectedGrade, section: selectedSection };
+      const data = await getWeeklyTimetable(params);
+      setWeeklyData(data);
+    } catch (err) {
+      setWeeklyError(err.message || "Failed to load weekly timetable grid.");
+      setWeeklyData(null);
+    } finally {
+      setIsLoadingWeekly(false);
+    }
+  }
+
   async function loadMasterTimetable() {
     setIsLoadingSlots(true);
     setSlotsError("");
@@ -75,7 +161,12 @@ export default function TimetableSetupPage() {
   useEffect(() => {
     loadMasterTimetable();
     loadHolidays();
+    loadOptions();
   }, []);
+
+  useEffect(() => {
+    loadWeeklyGrid();
+  }, [gridDate, filterMode, selectedTeacherId, selectedGrade, selectedSection]);
 
   function handleDownloadSample() {
     const blob = new Blob([SAMPLE_CSV_CONTENT], {
@@ -112,6 +203,8 @@ export default function TimetableSetupPage() {
         fileInputRef.current.value = "";
       }
       await loadMasterTimetable();
+      await loadOptions();
+      await loadWeeklyGrid();
     } catch (err) {
       setUploadError(err.message || "Failed to import CSV.");
     } finally {
@@ -131,6 +224,7 @@ export default function TimetableSetupPage() {
       setHolidayDate("");
       setHolidayDesc("");
       await loadHolidays();
+      await loadWeeklyGrid();
     } catch (err) {
       setHolidayError(err.message || "Failed to save holiday.");
     } finally {
@@ -145,6 +239,7 @@ export default function TimetableSetupPage() {
       await deleteHoliday(dateStr);
       setHolidaySuccess(`Removed holiday on ${dateStr}.`);
       await loadHolidays();
+      await loadWeeklyGrid();
     } catch (err) {
       setHolidayError(err.message || "Failed to delete holiday.");
     }
@@ -152,12 +247,140 @@ export default function TimetableSetupPage() {
 
   return (
     <div className="page-stack">
+      {/* Interactive Master Timetable Grid */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h1 className="card-title">Interactive Master Timetable Grid</h1>
+            <p className="card-subtitle">
+              Inspect weekly schedules by teacher or class with live holiday,
+              leave, and substitution overlays.
+            </p>
+          </div>
+
+          <div className="filter-tabs" role="tablist" aria-label="Grid filter mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={filterMode === "teacher"}
+              className={`nav-tab ${filterMode === "teacher" ? "active" : ""}`}
+              onClick={() => setFilterMode("teacher")}
+            >
+              View by Teacher
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={filterMode === "class"}
+              className={`nav-tab ${filterMode === "class" ? "active" : ""}`}
+              onClick={() => setFilterMode("class")}
+            >
+              View by Class
+            </button>
+          </div>
+        </div>
+
+        <div className="inline-form-row" style={{ marginBottom: "1.25rem" }}>
+          <div className="form-field" style={{ maxWidth: "200px" }}>
+            <label className="form-label" htmlFor="admin-grid-date">
+              Week Date
+            </label>
+            <input
+              id="admin-grid-date"
+              type="date"
+              className="form-input"
+              value={gridDate}
+              onChange={(e) => setGridDate(e.target.value)}
+            />
+          </div>
+
+          {filterMode === "teacher" ? (
+            <div className="form-field">
+              <label className="form-label" htmlFor="admin-grid-teacher">
+                Teacher
+              </label>
+              <select
+                id="admin-grid-teacher"
+                className="form-input"
+                value={selectedTeacherId}
+                onChange={(e) => setSelectedTeacherId(e.target.value)}
+              >
+                {options.teachers.length === 0 ? (
+                  <option value="">No teachers found</option>
+                ) : (
+                  options.teachers.map((t) => (
+                    <option key={t.id} value={String(t.id)}>
+                      {t.full_name} ({t.email})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          ) : (
+            <>
+              <div className="form-field">
+                <label className="form-label" htmlFor="admin-grid-grade">
+                  Grade
+                </label>
+                <select
+                  id="admin-grid-grade"
+                  className="form-input"
+                  value={selectedGrade}
+                  onChange={(e) => setSelectedGrade(e.target.value)}
+                >
+                  {options.grades.length === 0 ? (
+                    <option value="">No grades</option>
+                  ) : (
+                    options.grades.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              <div className="form-field">
+                <label className="form-label" htmlFor="admin-grid-section">
+                  Section
+                </label>
+                <select
+                  id="admin-grid-section"
+                  className="form-input"
+                  value={selectedSection}
+                  onChange={(e) => setSelectedSection(e.target.value)}
+                >
+                  {options.sections.length === 0 ? (
+                    <option value="">No sections</option>
+                  ) : (
+                    options.sections.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+            </>
+          )}
+        </div>
+
+        <WeeklyTimetableGrid
+          weeklyData={weeklyData}
+          isLoading={isLoadingWeekly}
+          error={weeklyError}
+          onPrevWeek={() => setGridDate((d) => shiftIsoDate(d, -7))}
+          onThisWeek={() => setGridDate(getDefaultWeekdayDate())}
+          onNextWeek={() => setGridDate((d) => shiftIsoDate(d, 7))}
+        />
+      </section>
+
       <div className="two-col-grid">
         {/* CSV Timetable Import */}
         <section className="card">
           <div className="card-header">
             <div>
-              <h1 className="card-title">Master Timetable CSV Import</h1>
+              <h2 className="card-title">Master Timetable CSV Import</h2>
               <p className="card-subtitle">
                 Upload a CSV to validate and replace all master timetable slots.
               </p>

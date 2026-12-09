@@ -117,6 +117,27 @@ export async function getDailyTimetable(dateStr) {
   return apiRequest(`/api/timetable/daily${query}`, { method: "GET" });
 }
 
+export async function getTimetableOptions() {
+  return apiRequest("/api/timetable/options", { method: "GET" });
+}
+
+export async function getWeeklyTimetable({
+  date,
+  teacherId,
+  grade,
+  section,
+} = {}) {
+  const params = new URLSearchParams();
+  if (date) params.set("date", date);
+  if (teacherId) params.set("teacher_id", String(teacherId));
+  if (grade) params.set("grade", grade);
+  if (section) params.set("section", section);
+  const qs = params.toString();
+  return apiRequest(`/api/timetable/weekly${qs ? `?${qs}` : ""}`, {
+    method: "GET",
+  });
+}
+
 export async function createLeaveRequest(leaveDate, leaveType, reason) {
   return apiRequest("/api/leaves", {
     method: "POST",
@@ -191,6 +212,43 @@ export async function updateEngineSettings(settings) {
       w_weekly_penalty: Number(settings.w_weekly_penalty),
       max_consecutive_periods: Number(settings.max_consecutive_periods),
       max_weekly_subs: Number(settings.max_weekly_subs),
+    }),
+  });
+}
+
+export async function getSubstitutions(dateStr) {
+  const query = dateStr ? `?date=${encodeURIComponent(dateStr)}` : "";
+  return apiRequest(`/api/substitutions${query}`, { method: "GET" });
+}
+
+export async function getSubstitutionMatrix(dateStr) {
+  const query = dateStr ? `?date=${encodeURIComponent(dateStr)}` : "";
+  return apiRequest(`/api/substitutions/matrix${query}`, { method: "GET" });
+}
+
+export async function generateSubstitutions(dateStr) {
+  return apiRequest("/api/substitutions/generate", {
+    method: "POST",
+    body: JSON.stringify({ date: dateStr }),
+  });
+}
+
+export async function getSubstitutionCandidates(subId) {
+  return apiRequest(`/api/substitutions/${subId}/candidates`, {
+    method: "GET",
+  });
+}
+
+export async function assignSubstitution(
+  subId,
+  substituteTeacherId,
+  reason = null
+) {
+  return apiRequest(`/api/substitutions/${subId}/assign`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      substitute_teacher_id: substituteTeacherId,
+      reason: reason || null,
     }),
   });
 }

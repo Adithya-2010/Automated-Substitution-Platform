@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 import csv
-from datetime import date as dt_date, datetime, timezone
+from datetime import date as dt_date, datetime, timedelta, timezone
 import io
 from pathlib import Path
 import sqlite3
@@ -132,6 +132,30 @@ CREATE TABLE IF NOT EXISTS substitution_assignments (
     FOREIGN KEY (substitute_teacher_id) REFERENCES users(id)
 );
 
+CREATE TABLE IF NOT EXISTS substitutions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    leave_id INTEGER NOT NULL,
+    master_slot_id INTEGER NOT NULL,
+    sub_date TEXT NOT NULL,
+    period_number INTEGER NOT NULL,
+    absent_teacher_id INTEGER NOT NULL,
+    substitute_teacher_id INTEGER,
+    grade TEXT NOT NULL,
+    section TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('ASSIGNED', 'UNCOVERED')),
+    score INTEGER,
+    score_breakdown TEXT,
+    is_manual_override INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (leave_id) REFERENCES leave_requests(id) ON DELETE CASCADE,
+    FOREIGN KEY (master_slot_id) REFERENCES master_timetable_slots(id),
+    FOREIGN KEY (absent_teacher_id) REFERENCES users(id),
+    FOREIGN KEY (substitute_teacher_id) REFERENCES users(id),
+    UNIQUE (sub_date, master_slot_id)
+);
+
 CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     recipient_id INTEGER NOT NULL,
@@ -213,6 +237,19 @@ class EngineSettingsUpdate(BaseModel):
     w_weekly_penalty: int
     max_consecutive_periods: int
     max_weekly_subs: int
+
+
+class GenerateSubstitutionsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    date: str
+
+
+class SubstitutionAssignRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    substitute_teacher_id: int | None = None
+    reason: str | None = None
 
 
 def init_db() -> None:
@@ -478,6 +515,7 @@ async def import_master_timetable(
         )
 
     try:
+        db.execute("DELETE FROM substitutions;")
         db.execute("DELETE FROM master_timetable_slots;")
         db.executemany(
             """
@@ -660,6 +698,86 @@ def get_daily_timetable(
             """,
             (weekday, current_user["id"]),
         ).fetchall()
+
+        leave_periods: set[int] = set()
+        for lr in db.execute(
+            """
+            SELECT leave_type
+            FROM leave_requests
+            WHERE teacher_id = ? AND start_date = ? AND status = 'APPROVED';
+            """,
+            (current_user["id"], date_str),
+        ).fetchall():
+            leave_periods.update(_allowed_periods_for_leave_type(lr["leave_type"]))
+
+        sub_rows = db.execute(
+            """
+            SELECT
+                s.*,
+                absent_u.full_name AS absent_teacher_name,
+                sub_u.full_name AS substitute_teacher_name
+            FROM substitutions s
+            JOIN users absent_u ON absent_u.id = s.absent_teacher_id
+            LEFT JOIN users sub_u ON sub_u.id = s.substitute_teacher_id
+            WHERE s.sub_date = ?;
+            """,
+            (date_str,),
+        ).fetchall()
+        sub_by_slot = {s["master_slot_id"]: s for s in sub_rows}
+
+        slots: list[dict] = []
+        for row in rows:
+            item = dict(row)
+            item["is_substitution"] = False
+            item["absent_teacher_name"] = None
+            item["substitute_teacher_name"] = None
+            item["sub_status"] = None
+
+            if row["period_number"] in leave_periods:
+                item["status"] = "ON_LEAVE"
+                sub = sub_by_slot.get(row["id"])
+                if sub is not None:
+                    item["substitute_teacher_name"] = sub["substitute_teacher_name"]
+                    item["sub_status"] = sub["status"]
+            elif row["is_instructional"] == 1:
+                item["status"] = "REGULAR"
+            else:
+                item["status"] = "NON_INSTRUCTIONAL"
+            slots.append(item)
+
+        for sub in sub_rows:
+            if (
+                sub["substitute_teacher_id"] == current_user["id"]
+                and sub["status"] == "ASSIGNED"
+            ):
+                slots.append(
+                    {
+                        "id": f"sub-{sub['id']}",
+                        "teacher_id": current_user["id"],
+                        "teacher_name": current_user["name"],
+                        "day_of_week": weekday,
+                        "period_number": sub["period_number"],
+                        "grade": sub["grade"],
+                        "section": sub["section"],
+                        "subject": sub["subject"],
+                        "is_instructional": 1,
+                        "status": "SUBSTITUTION",
+                        "is_substitution": True,
+                        "absent_teacher_name": sub["absent_teacher_name"],
+                        "substitute_teacher_name": sub["substitute_teacher_name"],
+                        "sub_status": sub["status"],
+                        "score_breakdown": sub["score_breakdown"],
+                    }
+                )
+
+        slots.sort(key=lambda s: (s["period_number"], 0 if s["is_substitution"] else 1))
+        return {
+            "date": date_str,
+            "day_of_week": weekday,
+            "is_holiday": False,
+            "reason": None,
+            "slots": slots,
+        }
     else:
         rows = db.execute(
             """
@@ -682,12 +800,250 @@ def get_daily_timetable(
             (weekday,),
         ).fetchall()
 
+        return {
+            "date": date_str,
+            "day_of_week": weekday,
+            "is_holiday": False,
+            "reason": None,
+            "slots": [dict(row) for row in rows],
+        }
+
+
+@app.get("/api/timetable/options")
+def get_timetable_options(
+    current_user: dict = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return distinct grades, sections, subjects, and active teachers for dropdowns."""
+    grades = [
+        r["grade"]
+        for r in db.execute(
+            "SELECT DISTINCT grade FROM master_timetable_slots ORDER BY grade ASC;"
+        ).fetchall()
+    ]
+    sections = [
+        r["section"]
+        for r in db.execute(
+            "SELECT DISTINCT section FROM master_timetable_slots ORDER BY section ASC;"
+        ).fetchall()
+    ]
+    subjects = [
+        r["subject"]
+        for r in db.execute(
+            "SELECT DISTINCT subject FROM master_timetable_slots ORDER BY subject ASC;"
+        ).fetchall()
+    ]
+    teachers = [
+        dict(r)
+        for r in db.execute(
+            "SELECT id, full_name, email FROM users WHERE role = 'TEACHER' ORDER BY full_name ASC, id ASC;"
+        ).fetchall()
+    ]
     return {
-        "date": date_str,
-        "day_of_week": weekday,
-        "is_holiday": False,
-        "reason": None,
-        "slots": [dict(row) for row in rows],
+        "grades": grades,
+        "sections": sections,
+        "subjects": subjects,
+        "teachers": teachers,
+    }
+
+
+@app.get("/api/timetable/weekly")
+def get_weekly_timetable(
+    date: str | None = Query(default=None),
+    teacher_id: int | None = Query(default=None),
+    grade: str | None = Query(default=None),
+    section: str | None = Query(default=None),
+    current_user: dict = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return Monday-Friday weekly timetable grid with holiday, leave, and substitution overlays."""
+    target_date = _parse_iso_date(date) if date else dt_date.today()
+    week_start_str, week_end_str = _get_week_bounds(target_date)
+    monday = dt_date.fromisoformat(week_start_str)
+
+    holiday_map = {
+        row["holiday_date"]: row["label"] or "Declared Holiday"
+        for row in db.execute(
+            "SELECT holiday_date, label FROM holidays WHERE holiday_date BETWEEN ? AND ?;",
+            (week_start_str, week_end_str),
+        ).fetchall()
+    }
+
+    if current_user["role"] == "TEACHER":
+        filter_mode = "teacher"
+        scoped_teacher_id = current_user["id"]
+        scoped_grade = None
+        scoped_section = None
+    elif teacher_id is not None:
+        filter_mode = "teacher"
+        scoped_teacher_id = teacher_id
+        scoped_grade = None
+        scoped_section = None
+    elif grade and section:
+        filter_mode = "class"
+        scoped_teacher_id = None
+        scoped_grade = grade.strip()
+        scoped_section = section.strip()
+    else:
+        filter_mode = "all"
+        scoped_teacher_id = None
+        scoped_grade = grade.strip() if grade else None
+        scoped_section = section.strip() if section else None
+
+    day_names = {
+        1: "Monday",
+        2: "Tuesday",
+        3: "Wednesday",
+        4: "Thursday",
+        5: "Friday",
+    }
+
+    days: list[dict] = []
+    for offset in range(5):
+        day_date = monday + timedelta(days=offset)
+        day_str = day_date.isoformat()
+        dow = offset + 1
+        is_holiday = day_str in holiday_map
+        holiday_name = holiday_map.get(day_str)
+
+        # Approved leaves on this date: teacher_id -> set of covered periods
+        leave_periods_by_teacher: dict[int, set[int]] = {}
+        for lr in db.execute(
+            """
+            SELECT teacher_id, leave_type
+            FROM leave_requests
+            WHERE start_date = ? AND status = 'APPROVED';
+            """,
+            (day_str,),
+        ).fetchall():
+            leave_periods_by_teacher.setdefault(lr["teacher_id"], set()).update(
+                _allowed_periods_for_leave_type(lr["leave_type"])
+            )
+
+        # Substitutions on this date
+        sub_rows = db.execute(
+            """
+            SELECT
+                s.*,
+                absent_u.full_name AS absent_teacher_name,
+                sub_u.full_name AS substitute_teacher_name
+            FROM substitutions s
+            JOIN users absent_u ON absent_u.id = s.absent_teacher_id
+            LEFT JOIN users sub_u ON sub_u.id = s.substitute_teacher_id
+            WHERE s.sub_date = ?;
+            """,
+            (day_str,),
+        ).fetchall()
+        sub_by_slot_id = {r["master_slot_id"]: r for r in sub_rows}
+
+        # Regular master timetable slots for this day matching filter
+        slot_query = """
+            SELECT
+                m.id,
+                m.teacher_id,
+                u.full_name AS teacher_name,
+                u.email AS teacher_email,
+                m.day_of_week,
+                m.period_number,
+                m.grade,
+                m.section,
+                m.subject,
+                m.is_instructional
+            FROM master_timetable_slots m
+            JOIN users u ON u.id = m.teacher_id
+            WHERE m.day_of_week = ?
+        """
+        slot_params: list = [dow]
+        if filter_mode == "teacher":
+            slot_query += " AND m.teacher_id = ?"
+            slot_params.append(scoped_teacher_id)
+        elif filter_mode == "class":
+            slot_query += " AND LOWER(m.grade) = LOWER(?) AND LOWER(m.section) = LOWER(?)"
+            slot_params.extend([scoped_grade, scoped_section])
+        elif scoped_grade:
+            slot_query += " AND LOWER(m.grade) = LOWER(?)"
+            slot_params.append(scoped_grade)
+
+        slot_query += " ORDER BY m.period_number ASC, m.grade ASC, m.section ASC;"
+        regular_rows = db.execute(slot_query, slot_params).fetchall()
+
+        day_slots: list[dict] = []
+        for row in regular_rows:
+            on_leave = (
+                row["period_number"]
+                in leave_periods_by_teacher.get(row["teacher_id"], set())
+            )
+            sub = sub_by_slot_id.get(row["id"])
+            if on_leave:
+                slot_status = "ON_LEAVE"
+            elif row["is_instructional"] == 1:
+                slot_status = "REGULAR"
+            else:
+                slot_status = "NON_INSTRUCTIONAL"
+
+            day_slots.append(
+                {
+                    "id": row["id"],
+                    "period_number": row["period_number"],
+                    "grade": row["grade"],
+                    "section": row["section"],
+                    "subject": row["subject"],
+                    "is_instructional": row["is_instructional"],
+                    "teacher_id": row["teacher_id"],
+                    "teacher_name": row["teacher_name"],
+                    "status": slot_status,
+                    "is_substitution": False,
+                    "absent_teacher_name": row["teacher_name"] if on_leave else None,
+                    "substitute_teacher_name": (
+                        sub["substitute_teacher_name"] if sub else None
+                    ),
+                    "sub_status": sub["status"] if sub else None,
+                    "score_breakdown": sub["score_breakdown"] if sub else None,
+                }
+            )
+
+        # Overlay substitutions assigned TO the scoped teacher
+        if filter_mode == "teacher":
+            for sub in sub_rows:
+                if (
+                    sub["substitute_teacher_id"] == scoped_teacher_id
+                    and sub["status"] == "ASSIGNED"
+                ):
+                    day_slots.append(
+                        {
+                            "id": f"sub-{sub['id']}",
+                            "period_number": sub["period_number"],
+                            "grade": sub["grade"],
+                            "section": sub["section"],
+                            "subject": sub["subject"],
+                            "is_instructional": 1,
+                            "teacher_id": sub["substitute_teacher_id"],
+                            "teacher_name": sub["substitute_teacher_name"],
+                            "status": "SUBSTITUTION",
+                            "is_substitution": True,
+                            "absent_teacher_name": sub["absent_teacher_name"],
+                            "substitute_teacher_name": sub["substitute_teacher_name"],
+                            "sub_status": sub["status"],
+                            "score_breakdown": sub["score_breakdown"],
+                        }
+                    )
+
+        day_slots.sort(key=lambda s: (s["period_number"], 0 if s["is_substitution"] else 1))
+        days.append(
+            {
+                "date": day_str,
+                "day_of_week": dow,
+                "day_name": day_names[dow],
+                "is_holiday": is_holiday,
+                "holiday_name": holiday_name,
+                "slots": day_slots,
+            }
+        )
+
+    return {
+        "week_start": week_start_str,
+        "week_end": week_end_str,
+        "days": days,
     }
 
 
@@ -890,6 +1246,9 @@ def review_leave_request(
         ),
     )
     db.commit()
+
+    if payload.status == "APPROVED":
+        generate_substitutions_for_leave(db, leave_id)
 
     updated = db.execute(
         """
@@ -1186,4 +1545,727 @@ def update_engine_settings(
     db.commit()
 
     updated = db.execute("SELECT * FROM engine_settings WHERE id = 1;").fetchone()
+    return dict(updated)
+
+
+def _get_week_bounds(target_date: dt_date) -> tuple[str, str]:
+    """Return (monday_iso, friday_iso) for the calendar week of target_date."""
+    monday = target_date - timedelta(days=target_date.weekday())
+    friday = monday + timedelta(days=4)
+    return monday.isoformat(), friday.isoformat()
+
+
+def _would_exceed_consecutive(
+    busy_periods: set[int], candidate_period: int, max_consecutive: int
+) -> bool:
+    """Return True if adding candidate_period creates a streak > max_consecutive."""
+    combined = busy_periods | {candidate_period}
+    streak = 1
+    p = candidate_period - 1
+    while p in combined:
+        streak += 1
+        p -= 1
+    p = candidate_period + 1
+    while p in combined:
+        streak += 1
+        p += 1
+    return streak > max_consecutive
+
+
+def _allowed_periods_for_leave_type(leave_type: str) -> set[int]:
+    if leave_type == "HALF_DAY_MORNING":
+        return {1, 2, 3}
+    if leave_type == "HALF_DAY_AFTERNOON":
+        return {4, 5, 6}
+    return {1, 2, 3, 4, 5, 6}
+
+
+def _evaluate_candidates_for_slot(
+    db: sqlite3.Connection,
+    sub_date: str,
+    day_of_week: int,
+    period_number: int,
+    absent_teacher_id: int,
+    grade: str,
+    section: str,
+    settings: dict,
+    exclude_sub_id: int | None = None,
+) -> list[dict]:
+    """Return ranked eligible substitute candidates for a single slot."""
+    target_date = dt_date.fromisoformat(sub_date)
+    week_start, week_end = _get_week_bounds(target_date)
+
+    teachers = db.execute(
+        "SELECT id, full_name, email FROM users WHERE role = 'TEACHER' ORDER BY id ASC;"
+    ).fetchall()
+
+    approved_leave_teachers = {
+        row["teacher_id"]
+        for row in db.execute(
+            """
+            SELECT DISTINCT teacher_id
+            FROM leave_requests
+            WHERE start_date = ? AND status = 'APPROVED';
+            """,
+            (sub_date,),
+        ).fetchall()
+    }
+
+    teacher_regular_periods: dict[int, set[int]] = {}
+    teacher_classes: dict[int, set[tuple[str, str]]] = {}
+    teacher_grades: dict[int, set[str]] = {}
+
+    for row in db.execute(
+        """
+        SELECT teacher_id, day_of_week, period_number, grade, section
+        FROM master_timetable_slots;
+        """
+    ).fetchall():
+        t_id = row["teacher_id"]
+        if row["day_of_week"] == day_of_week:
+            teacher_regular_periods.setdefault(t_id, set()).add(row["period_number"])
+        g_norm = row["grade"].strip().lower()
+        s_norm = row["section"].strip().lower()
+        teacher_classes.setdefault(t_id, set()).add((g_norm, s_norm))
+        teacher_grades.setdefault(t_id, set()).add(g_norm)
+
+    teacher_open_requests: dict[int, set[tuple[str, str]]] = {}
+    for row in db.execute(
+        "SELECT teacher_id, grade, section FROM class_requests WHERE status = 'OPEN';"
+    ).fetchall():
+        t_id = row["teacher_id"]
+        teacher_open_requests.setdefault(t_id, set()).add(
+            (row["grade"].strip().lower(), row["section"].strip().lower())
+        )
+
+    teacher_sub_periods_today: dict[int, set[int]] = {}
+    today_subs_query = """
+        SELECT id, substitute_teacher_id, period_number
+        FROM substitutions
+        WHERE sub_date = ?
+          AND status = 'ASSIGNED'
+          AND substitute_teacher_id IS NOT NULL
+    """
+    today_params: list = [sub_date]
+    if exclude_sub_id is not None:
+        today_subs_query += " AND id != ?"
+        today_params.append(exclude_sub_id)
+
+    for row in db.execute(today_subs_query, today_params).fetchall():
+        teacher_sub_periods_today.setdefault(
+            row["substitute_teacher_id"], set()
+        ).add(row["period_number"])
+
+    weekly_counts: dict[int, int] = {}
+    weekly_query = """
+        SELECT substitute_teacher_id, COUNT(*) AS cnt
+        FROM substitutions
+        WHERE status = 'ASSIGNED'
+          AND substitute_teacher_id IS NOT NULL
+          AND sub_date BETWEEN ? AND ?
+    """
+    weekly_params: list = [week_start, week_end]
+    if exclude_sub_id is not None:
+        weekly_query += " AND id != ?"
+        weekly_params.append(exclude_sub_id)
+    weekly_query += " GROUP BY substitute_teacher_id;"
+
+    for row in db.execute(weekly_query, weekly_params).fetchall():
+        weekly_counts[row["substitute_teacher_id"]] = row["cnt"]
+
+    target_class = (grade.strip().lower(), section.strip().lower())
+    target_grade = grade.strip().lower()
+
+    candidates: list[dict] = []
+    for t in teachers:
+        t_id = t["id"]
+        if t_id == absent_teacher_id:
+            continue
+        if t_id in approved_leave_teachers:
+            continue
+
+        regular_today = teacher_regular_periods.get(t_id, set())
+        subs_today = teacher_sub_periods_today.get(t_id, set())
+        if period_number in regular_today or period_number in subs_today:
+            continue
+
+        weekly_count = weekly_counts.get(t_id, 0)
+        if weekly_count >= settings["max_weekly_subs"]:
+            continue
+
+        busy_today = regular_today | subs_today
+        if _would_exceed_consecutive(
+            busy_today, period_number, settings["max_consecutive_periods"]
+        ):
+            continue
+
+        score = 0
+        tags: list[str] = []
+
+        if target_class in teacher_classes.get(t_id, set()):
+            score += settings["w_exact_class"]
+            tags.append(f"Exact Class (+{settings['w_exact_class']})")
+        elif target_grade in teacher_grades.get(t_id, set()):
+            score += settings["w_same_grade"]
+            tags.append(f"Same Grade (+{settings['w_same_grade']})")
+
+        if target_class in teacher_open_requests.get(t_id, set()):
+            score += 150
+            tags.append("Open Class Request (+150)")
+
+        penalty = weekly_count * settings["w_weekly_penalty"]
+        score -= penalty
+        if penalty > 0:
+            tags.append(f"Weekly Load (-{penalty})")
+
+        if not tags:
+            tags.append("Available Teacher (0)")
+
+        candidates.append(
+            {
+                "teacher_id": t_id,
+                "full_name": t["full_name"],
+                "email": t["email"],
+                "score": score,
+                "weekly_sub_count": weekly_count,
+                "tags": tags,
+                "score_breakdown": f"{', '.join(tags)} = {score} pts",
+            }
+        )
+
+    candidates.sort(key=lambda c: (-c["score"], c["weekly_sub_count"], c["teacher_id"]))
+    return candidates
+
+
+def generate_substitutions_for_leave(
+    db: sqlite3.Connection, leave_id: int
+) -> list[dict]:
+    """Generate or re-evaluate substitutions for all affected instructional slots of an approved leave."""
+    leave = db.execute(
+        "SELECT * FROM leave_requests WHERE id = ?;",
+        (leave_id,),
+    ).fetchone()
+    if leave is None or leave["status"] != "APPROVED":
+        return []
+
+    sub_date = leave["start_date"]
+    target_date = dt_date.fromisoformat(sub_date)
+    day_of_week = target_date.isoweekday()
+    if day_of_week >= 6:
+        return []
+
+    settings = dict(_ensure_engine_settings_row(db))
+    allowed_periods = _allowed_periods_for_leave_type(leave["leave_type"])
+
+    affected_slots = db.execute(
+        """
+        SELECT id, period_number, grade, section, subject
+        FROM master_timetable_slots
+        WHERE teacher_id = ?
+          AND day_of_week = ?
+          AND is_instructional = 1
+        ORDER BY period_number ASC;
+        """,
+        (leave["teacher_id"], day_of_week),
+    ).fetchall()
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    for slot in affected_slots:
+        if slot["period_number"] not in allowed_periods:
+            continue
+
+        existing = db.execute(
+            """
+            SELECT id, is_manual_override
+            FROM substitutions
+            WHERE sub_date = ? AND master_slot_id = ?;
+            """,
+            (sub_date, slot["id"]),
+        ).fetchone()
+
+        if existing is not None and existing["is_manual_override"] == 1:
+            continue
+
+        existing_id = existing["id"] if existing is not None else None
+        candidates = _evaluate_candidates_for_slot(
+            db=db,
+            sub_date=sub_date,
+            day_of_week=day_of_week,
+            period_number=slot["period_number"],
+            absent_teacher_id=leave["teacher_id"],
+            grade=slot["grade"],
+            section=slot["section"],
+            settings=settings,
+            exclude_sub_id=existing_id,
+        )
+
+        if candidates:
+            best = candidates[0]
+            sub_teacher_id = best["teacher_id"]
+            sub_status = "ASSIGNED"
+            sub_score = best["score"]
+            sub_breakdown = best["score_breakdown"]
+        else:
+            sub_teacher_id = None
+            sub_status = "UNCOVERED"
+            sub_score = None
+            sub_breakdown = "No eligible teachers available within workload limits"
+
+        db.execute(
+            """
+            INSERT INTO substitutions (
+                leave_id,
+                master_slot_id,
+                sub_date,
+                period_number,
+                absent_teacher_id,
+                substitute_teacher_id,
+                grade,
+                section,
+                subject,
+                status,
+                score,
+                score_breakdown,
+                is_manual_override,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+            ON CONFLICT(sub_date, master_slot_id) DO UPDATE SET
+                leave_id = excluded.leave_id,
+                absent_teacher_id = excluded.absent_teacher_id,
+                substitute_teacher_id = excluded.substitute_teacher_id,
+                grade = excluded.grade,
+                section = excluded.section,
+                subject = excluded.subject,
+                status = excluded.status,
+                score = excluded.score,
+                score_breakdown = excluded.score_breakdown,
+                is_manual_override = 0,
+                updated_at = excluded.updated_at;
+            """,
+            (
+                leave_id,
+                slot["id"],
+                sub_date,
+                slot["period_number"],
+                leave["teacher_id"],
+                sub_teacher_id,
+                slot["grade"],
+                slot["section"],
+                slot["subject"],
+                sub_status,
+                sub_score,
+                sub_breakdown,
+                now_iso,
+                now_iso,
+            ),
+        )
+
+    db.commit()
+
+    rows = db.execute(
+        """
+        SELECT
+            s.*,
+            absent_u.full_name AS absent_teacher_name,
+            sub_u.full_name AS substitute_teacher_name
+        FROM substitutions s
+        JOIN users absent_u ON absent_u.id = s.absent_teacher_id
+        LEFT JOIN users sub_u ON sub_u.id = s.substitute_teacher_id
+        WHERE s.leave_id = ?
+        ORDER BY s.period_number ASC;
+        """,
+        (leave_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _fetch_substitutions_for_date(db: sqlite3.Connection, date_str: str) -> list[dict]:
+    rows = db.execute(
+        """
+        SELECT
+            s.*,
+            absent_u.full_name AS absent_teacher_name,
+            absent_u.email AS absent_teacher_email,
+            sub_u.full_name AS substitute_teacher_name,
+            sub_u.email AS substitute_teacher_email
+        FROM substitutions s
+        JOIN users absent_u ON absent_u.id = s.absent_teacher_id
+        LEFT JOIN users sub_u ON sub_u.id = s.substitute_teacher_id
+        WHERE s.sub_date = ?
+        ORDER BY s.period_number ASC, s.id ASC;
+        """,
+        (date_str,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.post("/api/substitutions/generate")
+def generate_substitutions_for_date(
+    payload: GenerateSubstitutionsRequest,
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Generate or re-evaluate substitutions for all approved leaves on a date."""
+    target_date = _parse_iso_date(payload.date)
+    date_str = target_date.isoformat()
+
+    if target_date.isoweekday() >= 6:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot generate substitutions on a weekend ({target_date.strftime('%A')}).",
+        )
+
+    holiday = db.execute(
+        "SELECT holiday_date, label FROM holidays WHERE holiday_date = ?;",
+        (date_str,),
+    ).fetchone()
+    if holiday is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot generate substitutions on a declared holiday ({holiday['label'] or 'Holiday'}).",
+        )
+
+    db.execute(
+        "DELETE FROM substitutions WHERE sub_date = ? AND is_manual_override = 0;",
+        (date_str,),
+    )
+    db.commit()
+
+    approved_leaves = db.execute(
+        """
+        SELECT id
+        FROM leave_requests
+        WHERE start_date = ? AND status = 'APPROVED'
+        ORDER BY id ASC;
+        """,
+        (date_str,),
+    ).fetchall()
+
+    for leave in approved_leaves:
+        generate_substitutions_for_leave(db, leave["id"])
+
+    items = _fetch_substitutions_for_date(db, date_str)
+    return {
+        "date": date_str,
+        "generated_count": len(items),
+        "substitutions": items,
+    }
+
+
+@app.get("/api/substitutions")
+def list_substitutions(
+    date: str | None = Query(default=None),
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return all substitution records for the given date (defaulting to today)."""
+    target_date = _parse_iso_date(date) if date else dt_date.today()
+    return _fetch_substitutions_for_date(db, target_date.isoformat())
+
+
+@app.get("/api/substitutions/matrix")
+def get_substitution_matrix(
+    date: str | None = Query(default=None),
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return full faculty x 6-period interactive substitution matrix and daily roster."""
+    target_date = _parse_iso_date(date) if date else dt_date.today()
+    date_str = target_date.isoformat()
+    weekday = target_date.isoweekday()
+
+    holiday = db.execute(
+        "SELECT holiday_date, label FROM holidays WHERE holiday_date = ?;",
+        (date_str,),
+    ).fetchone()
+    is_holiday = weekday >= 6 or holiday is not None
+    holiday_reason = None
+    if weekday >= 6:
+        holiday_reason = f"Weekend ({target_date.strftime('%A')})"
+    elif holiday is not None:
+        holiday_reason = holiday["label"] or "Declared Holiday"
+
+    teachers = db.execute(
+        "SELECT id, full_name, email FROM users WHERE role = 'TEACHER' ORDER BY full_name ASC, id ASC;"
+    ).fetchall()
+
+    leave_by_teacher: dict[int, str] = {}
+    leave_periods_by_teacher: dict[int, set[int]] = {}
+    for lr in db.execute(
+        """
+        SELECT teacher_id, leave_type
+        FROM leave_requests
+        WHERE start_date = ? AND status = 'APPROVED';
+        """,
+        (date_str,),
+    ).fetchall():
+        leave_by_teacher[lr["teacher_id"]] = lr["leave_type"]
+        leave_periods_by_teacher.setdefault(lr["teacher_id"], set()).update(
+            _allowed_periods_for_leave_type(lr["leave_type"])
+        )
+
+    regular_by_teacher_period: dict[tuple[int, int], sqlite3.Row] = {}
+    if not is_holiday and 1 <= weekday <= 5:
+        for row in db.execute(
+            """
+            SELECT id, teacher_id, period_number, grade, section, subject, is_instructional
+            FROM master_timetable_slots
+            WHERE day_of_week = ?;
+            """,
+            (weekday,),
+        ).fetchall():
+            regular_by_teacher_period[(row["teacher_id"], row["period_number"])] = row
+
+    roster = _fetch_substitutions_for_date(db, date_str)
+    sub_by_absent_period: dict[tuple[int, int], dict] = {}
+    sub_by_sub_period: dict[tuple[int, int], dict] = {}
+    for sub in roster:
+        sub_by_absent_period[(sub["absent_teacher_id"], sub["period_number"])] = sub
+        if sub["status"] == "ASSIGNED" and sub["substitute_teacher_id"] is not None:
+            sub_by_sub_period[(sub["substitute_teacher_id"], sub["period_number"])] = sub
+
+    matrix_rows: list[dict] = []
+    for t in teachers:
+        t_id = t["id"]
+        is_absent = t_id in leave_by_teacher
+        leave_type = leave_by_teacher.get(t_id)
+        periods: list[dict] = []
+
+        for p in range(1, 7):
+            covering_sub = sub_by_sub_period.get((t_id, p))
+            reg = regular_by_teacher_period.get((t_id, p))
+
+            if covering_sub is not None:
+                breakdown = covering_sub.get("score_breakdown") or ""
+                periods.append(
+                    {
+                        "period_number": p,
+                        "slot_type": "SUBSTITUTION",
+                        "sub_id": covering_sub["id"],
+                        "grade": covering_sub["grade"],
+                        "section": covering_sub["section"],
+                        "subject": covering_sub["subject"],
+                        "absent_teacher_name": covering_sub["absent_teacher_name"],
+                        "substitute_teacher_name": covering_sub["substitute_teacher_name"],
+                        "score_breakdown": breakdown,
+                        "is_manual_override": bool(covering_sub["is_manual_override"]),
+                        "is_class_request": "Open Class Request" in breakdown,
+                        "is_instructional": 1,
+                    }
+                )
+            elif reg is not None:
+                on_leave_period = p in leave_periods_by_teacher.get(t_id, set())
+                absent_sub = sub_by_absent_period.get((t_id, p))
+                if on_leave_period and (reg["is_instructional"] == 1 or absent_sub is not None):
+                    if absent_sub is not None and absent_sub["status"] == "ASSIGNED":
+                        slot_type = "ABSENT_COVERED"
+                    else:
+                        slot_type = "ABSENT_UNCOVERED"
+                    breakdown = (absent_sub.get("score_breakdown") if absent_sub else None) or ""
+                    periods.append(
+                        {
+                            "period_number": p,
+                            "slot_type": slot_type,
+                            "sub_id": absent_sub["id"] if absent_sub else None,
+                            "grade": reg["grade"],
+                            "section": reg["section"],
+                            "subject": reg["subject"],
+                            "absent_teacher_name": t["full_name"],
+                            "substitute_teacher_name": (
+                                absent_sub["substitute_teacher_name"] if absent_sub else None
+                            ),
+                            "score_breakdown": breakdown,
+                            "is_manual_override": (
+                                bool(absent_sub["is_manual_override"]) if absent_sub else False
+                            ),
+                            "is_class_request": "Open Class Request" in breakdown,
+                            "is_instructional": reg["is_instructional"],
+                        }
+                    )
+                else:
+                    periods.append(
+                        {
+                            "period_number": p,
+                            "slot_type": "REGULAR",
+                            "sub_id": None,
+                            "grade": reg["grade"],
+                            "section": reg["section"],
+                            "subject": reg["subject"],
+                            "absent_teacher_name": None,
+                            "substitute_teacher_name": None,
+                            "score_breakdown": None,
+                            "is_manual_override": False,
+                            "is_class_request": False,
+                            "is_instructional": reg["is_instructional"],
+                        }
+                    )
+            else:
+                periods.append(
+                    {
+                        "period_number": p,
+                        "slot_type": "FREE",
+                        "sub_id": None,
+                        "grade": None,
+                        "section": None,
+                        "subject": None,
+                        "absent_teacher_name": None,
+                        "substitute_teacher_name": None,
+                        "score_breakdown": None,
+                        "is_manual_override": False,
+                        "is_class_request": False,
+                        "is_instructional": 0,
+                    }
+                )
+
+        matrix_rows.append(
+            {
+                "teacher_id": t_id,
+                "full_name": t["full_name"],
+                "email": t["email"],
+                "is_absent": is_absent,
+                "leave_type": leave_type,
+                "periods": periods,
+            }
+        )
+
+    return {
+        "date": date_str,
+        "is_holiday": is_holiday,
+        "holiday_reason": holiday_reason,
+        "rows": matrix_rows,
+        "roster": roster,
+    }
+
+
+@app.get("/api/substitutions/{sub_id}/candidates")
+def get_substitution_candidates(
+    sub_id: int,
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return ranked eligible substitute candidates for a specific substitution slot."""
+    sub = db.execute(
+        "SELECT * FROM substitutions WHERE id = ?;",
+        (sub_id,),
+    ).fetchone()
+    if sub is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Record not found",
+        )
+
+    target_date = dt_date.fromisoformat(sub["sub_date"])
+    day_of_week = target_date.isoweekday()
+    settings = dict(_ensure_engine_settings_row(db))
+
+    candidates = _evaluate_candidates_for_slot(
+        db=db,
+        sub_date=sub["sub_date"],
+        day_of_week=day_of_week,
+        period_number=sub["period_number"],
+        absent_teacher_id=sub["absent_teacher_id"],
+        grade=sub["grade"],
+        section=sub["section"],
+        settings=settings,
+        exclude_sub_id=sub_id,
+    )
+    return {
+        "substitution_id": sub_id,
+        "candidates": candidates,
+    }
+
+
+@app.patch("/api/substitutions/{sub_id}/assign")
+def assign_substitution_manually(
+    sub_id: int,
+    payload: SubstitutionAssignRequest,
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Manually assign/reassign a substitute teacher or mark a slot as UNCOVERED."""
+    sub = db.execute(
+        "SELECT * FROM substitutions WHERE id = ?;",
+        (sub_id,),
+    ).fetchone()
+    if sub is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Record not found",
+        )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    cleaned_reason = (payload.reason or "").strip()
+    if payload.substitute_teacher_id is None:
+        breakdown = (
+            f"Marked Uncovered: {cleaned_reason}"
+            if cleaned_reason
+            else "Marked Uncovered (Manual Override)"
+        )
+        db.execute(
+            """
+            UPDATE substitutions
+            SET substitute_teacher_id = NULL,
+                status = 'UNCOVERED',
+                score = NULL,
+                score_breakdown = ?,
+                is_manual_override = 1,
+                updated_at = ?
+            WHERE id = ?;
+            """,
+            (breakdown, now_iso, sub_id),
+        )
+    else:
+        teacher = db.execute(
+            "SELECT id, full_name, role FROM users WHERE id = ?;",
+            (payload.substitute_teacher_id,),
+        ).fetchone()
+        if teacher is None or teacher["role"] != "TEACHER":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Selected user is not a valid teacher.",
+            )
+        if teacher["id"] == sub["absent_teacher_id"]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot assign the absent teacher as their own substitute.",
+            )
+
+        breakdown = (
+            f"Manual Override: {cleaned_reason}"
+            if cleaned_reason
+            else "Manual Override by Admin"
+        )
+        db.execute(
+            """
+            UPDATE substitutions
+            SET substitute_teacher_id = ?,
+                status = 'ASSIGNED',
+                score = NULL,
+                score_breakdown = ?,
+                is_manual_override = 1,
+                updated_at = ?
+            WHERE id = ?;
+            """,
+            (teacher["id"], breakdown, now_iso, sub_id),
+        )
+
+    db.commit()
+    updated = db.execute(
+        """
+        SELECT
+            s.*,
+            absent_u.full_name AS absent_teacher_name,
+            absent_u.email AS absent_teacher_email,
+            sub_u.full_name AS substitute_teacher_name,
+            sub_u.email AS substitute_teacher_email
+        FROM substitutions s
+        JOIN users absent_u ON absent_u.id = s.absent_teacher_id
+        LEFT JOIN users sub_u ON sub_u.id = s.substitute_teacher_id
+        WHERE s.id = ?;
+        """,
+        (sub_id,),
+    ).fetchone()
     return dict(updated)

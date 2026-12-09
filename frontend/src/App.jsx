@@ -10,6 +10,7 @@ import DailyTimetablePage from "./components/DailyTimetablePage";
 import EngineSettingsPage from "./components/EngineSettingsPage";
 import LoginPage from "./components/LoginPage";
 import Navbar from "./components/Navbar";
+import SubstitutionBoardPage from "./components/SubstitutionBoardPage";
 import TeacherClassRequestPage from "./components/TeacherClassRequestPage";
 import TeacherLeavePage from "./components/TeacherLeavePage";
 import TimetableSetupPage from "./components/TimetableSetupPage";
@@ -148,7 +149,9 @@ export default function App() {
       />
 
       <main className="main-container">
-        {activeTab === "timetable-holidays" && user.role === "ADMIN" ? (
+        {activeTab === "substitution-board" && user.role === "ADMIN" ? (
+          <SubstitutionBoardPage />
+        ) : activeTab === "timetable-holidays" && user.role === "ADMIN" ? (
           <TimetableSetupPage />
         ) : activeTab === "leave-approvals" && user.role === "ADMIN" ? (
           <AdminLeaveApprovalPage />
