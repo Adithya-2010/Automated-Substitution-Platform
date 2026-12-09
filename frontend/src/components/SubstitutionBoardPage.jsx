@@ -4,6 +4,7 @@ import {
   generateSubstitutions,
   getSubstitutionCandidates,
   getSubstitutionMatrix,
+  publishSubstitutions,
 } from "../api";
 
 function getTodayIsoDate() {
@@ -40,6 +41,7 @@ export default function SubstitutionBoardPage() {
 
   const [isLoading, setIsLoading] = useState(true);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isPublishing, setIsPublishing] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
@@ -80,13 +82,32 @@ export default function SubstitutionBoardPage() {
     try {
       const res = await generateSubstitutions(selectedDate);
       setSuccess(
-        `Engine completed for ${selectedDate}: ${res.generated_count} slot(s) evaluated.`
+        `Draft generated for ${selectedDate}: ${res.generated_count} slot(s) evaluated. Click Confirm & Publish to notify teachers.`
       );
       await loadMatrix(selectedDate);
     } catch (err) {
       setError(err.message || "Could not run substitution engine.");
     } finally {
       setIsGenerating(false);
+    }
+  }
+
+  async function handlePublish() {
+    setError("");
+    setSuccess("");
+    setIsPublishing(true);
+    setModalSlot(null);
+
+    try {
+      const res = await publishSubstitutions(selectedDate);
+      setSuccess(
+        `Confirmed & published ${res.published_count} substitution assignment(s) for ${selectedDate}. Teachers have been notified.`
+      );
+      await loadMatrix(selectedDate);
+    } catch (err) {
+      setError(err.message || "Could not publish substitutions.");
+    } finally {
+      setIsPublishing(false);
     }
   }
 
@@ -214,13 +235,34 @@ export default function SubstitutionBoardPage() {
   const unassignedPeriods = roster.filter(
     (r) => r.status === "UNCOVERED"
   ).length;
+  const unpublishedAssignedCount = roster.filter(
+    (r) =>
+      (r.status === "ASSIGNED" || r.status === "ACKNOWLEDGED") &&
+      !r.is_published
+  ).length;
+  const hasPublishedSlots = roster.some((r) => r.is_published === 1);
 
   return (
     <div className="page-stack">
       <section className="card no-print">
         <div className="card-header">
           <div>
-            <h1 className="card-title">Substitution Board</h1>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.65rem", flexWrap: "wrap" }}>
+              <h1 className="card-title">Substitution Board</h1>
+              {roster.length > 0 && (
+                <span
+                  className={`badge ${
+                    unpublishedAssignedCount > 0 || !hasPublishedSlots
+                      ? "badge-pending"
+                      : "badge-approved"
+                  }`}
+                >
+                  {unpublishedAssignedCount > 0 || !hasPublishedSlots
+                    ? "DRAFT (Unpublished)"
+                    : "PUBLISHED"}
+                </span>
+              )}
+            </div>
             <p className="card-subtitle">
               Interactive faculty matrix, automated resolution, and
               click-to-override controls.
@@ -243,12 +285,27 @@ export default function SubstitutionBoardPage() {
 
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn btn-secondary"
               style={{ alignSelf: "flex-end" }}
-              disabled={isGenerating || isLoading}
+              disabled={isGenerating || isPublishing || isLoading}
               onClick={handleRerunEngine}
             >
               {isGenerating ? "Running Engine..." : "Re-run Engine for Date"}
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-success"
+              style={{ alignSelf: "flex-end" }}
+              disabled={
+                unpublishedAssignedCount === 0 ||
+                isPublishing ||
+                isGenerating ||
+                isLoading
+              }
+              onClick={handlePublish}
+            >
+              {isPublishing ? "Publishing..." : "Confirm & Publish"}
             </button>
 
             <button
@@ -495,10 +552,16 @@ export default function SubstitutionBoardPage() {
                             ) : slot.slot_type === "ABSENT_COVERED" ? (
                               <span className="matrix-cell-sub">
                                 ↳ {slot.substitute_teacher_name}
+                                {slot.sub_status === "ACKNOWLEDGED"
+                                  ? " ✓"
+                                  : ""}
                               </span>
                             ) : (
                               <span className="matrix-cell-sub">
                                 [SUB] for {slot.absent_teacher_name}
+                                {slot.sub_status === "ACKNOWLEDGED"
+                                  ? " ✓"
+                                  : ""}
                               </span>
                             )}
                           </button>
@@ -543,6 +606,7 @@ export default function SubstitutionBoardPage() {
                   <th>Relief / Substitute Teacher</th>
                   <th>Subject</th>
                   <th>Match Reason / Score</th>
+                  <th>Publish Status</th>
                   <th className="print-only-col">Teacher Sign</th>
                 </tr>
               </thead>
@@ -569,6 +633,11 @@ export default function SubstitutionBoardPage() {
                         ) : (
                           <span>
                             <strong>{item.substitute_teacher_name}</strong>{" "}
+                            {item.status === "ACKNOWLEDGED" && (
+                              <span className="badge badge-approved">
+                                ACKNOWLEDGED
+                              </span>
+                            )}{" "}
                             {item.is_manual_override === 1 && (
                               <span className="badge badge-neutral">
                                 Manual
@@ -581,6 +650,19 @@ export default function SubstitutionBoardPage() {
                       <td style={{ whiteSpace: "normal", minWidth: "210px" }}>
                         <span className="muted-text">
                           {item.score_breakdown || "—"}
+                        </span>
+                      </td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            item.is_published === 1
+                              ? "badge-approved"
+                              : "badge-pending"
+                          }`}
+                        >
+                          {item.is_published === 1
+                            ? "PUBLISHED"
+                            : "DRAFT (Pending Publish)"}
                         </span>
                       </td>
                       <td className="print-only-col" style={{ minWidth: "120px" }}>

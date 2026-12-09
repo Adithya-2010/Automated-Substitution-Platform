@@ -233,6 +233,13 @@ export async function generateSubstitutions(dateStr) {
   });
 }
 
+export async function publishSubstitutions(dateStr) {
+  return apiRequest("/api/substitutions/publish", {
+    method: "POST",
+    body: JSON.stringify({ date: dateStr }),
+  });
+}
+
 export async function getSubstitutionCandidates(subId) {
   return apiRequest(`/api/substitutions/${subId}/candidates`, {
     method: "GET",
@@ -250,5 +257,31 @@ export async function assignSubstitution(
       substitute_teacher_id: substituteTeacherId,
       reason: reason || null,
     }),
+  });
+}
+
+export async function getNotifications() {
+  return apiRequest("/api/notifications", { method: "GET" });
+}
+
+export async function markNotificationRead(notifId) {
+  return apiRequest(`/api/notifications/${notifId}/read`, {
+    method: "PATCH",
+  });
+}
+
+export async function markAllNotificationsRead() {
+  return apiRequest("/api/notifications/read-all", {
+    method: "PATCH",
+  });
+}
+
+export async function getMySubstitutions() {
+  return apiRequest("/api/substitutions/my", { method: "GET" });
+}
+
+export async function acknowledgeSubstitution(subId) {
+  return apiRequest(`/api/substitutions/${subId}/acknowledge`, {
+    method: "PATCH",
   });
 }

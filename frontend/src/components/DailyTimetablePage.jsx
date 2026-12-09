@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
-import { getDailyTimetable, getWeeklyTimetable } from "../api";
+import {
+  acknowledgeSubstitution,
+  getDailyTimetable,
+  getMySubstitutions,
+  getWeeklyTimetable,
+} from "../api";
 import WeeklyTimetableGrid from "./WeeklyTimetableGrid";
 
 function toLocalIsoDate(dateObj) {
@@ -38,6 +43,44 @@ export default function DailyTimetablePage() {
   const [schedule, setSchedule] = useState(null);
   const [isLoadingDaily, setIsLoadingDaily] = useState(true);
   const [dailyError, setDailyError] = useState("");
+
+  const [mySubs, setMySubs] = useState([]);
+  const [isLoadingSubs, setIsLoadingSubs] = useState(true);
+  const [subError, setSubError] = useState("");
+  const [ackMessage, setAckMessage] = useState("");
+  const [ackingId, setAckingId] = useState(null);
+
+  async function loadMySubstitutions() {
+    setIsLoadingSubs(true);
+    setSubError("");
+    try {
+      const data = await getMySubstitutions();
+      setMySubs(data);
+    } catch (err) {
+      setSubError(err.message || "Failed to load assigned substitutions.");
+    } finally {
+      setIsLoadingSubs(false);
+    }
+  }
+
+  useEffect(() => {
+    loadMySubstitutions();
+  }, []);
+
+  async function handleAcknowledge(subId) {
+    setSubError("");
+    setAckMessage("");
+    setAckingId(subId);
+    try {
+      await acknowledgeSubstitution(subId);
+      setAckMessage("Substitution duty acknowledged.");
+      await loadMySubstitutions();
+    } catch (err) {
+      setSubError(err.message || "Could not acknowledge substitution.");
+    } finally {
+      setAckingId(null);
+    }
+  }
 
   useEffect(() => {
     if (viewMode !== "weekly") return;
@@ -98,7 +141,112 @@ export default function DailyTimetablePage() {
   }, [viewMode, selectedDate]);
 
   return (
-    <section className="card">
+    <div className="page-stack">
+      {/* Assigned Substitutions & Acknowledgement */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Assigned Substitutions</h2>
+            <p className="card-subtitle">
+              Review and acknowledge your assigned substitution duties.
+            </p>
+          </div>
+          {mySubs.some((s) => s.status === "ASSIGNED") && (
+            <span className="badge badge-pending">
+              {mySubs.filter((s) => s.status === "ASSIGNED").length} Pending
+              Acknowledgement
+            </span>
+          )}
+        </div>
+
+        {subError && (
+          <div
+            className="alert-error"
+            role="alert"
+            style={{ marginBottom: "0.85rem" }}
+          >
+            {subError}
+          </div>
+        )}
+        {ackMessage && (
+          <div
+            className="alert-success"
+            role="status"
+            style={{ marginBottom: "0.85rem" }}
+          >
+            {ackMessage}
+          </div>
+        )}
+
+        {isLoadingSubs ? (
+          <p className="muted-text">Loading assigned substitutions...</p>
+        ) : mySubs.length === 0 ? (
+          <div className="empty-state">
+            You have no assigned substitution duties.
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Period</th>
+                  <th>Class / Section</th>
+                  <th>Subject</th>
+                  <th>Absent Teacher</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {mySubs.map((sub) => {
+                  const isAcked = sub.status === "ACKNOWLEDGED";
+                  return (
+                    <tr key={sub.id}>
+                      <td>
+                        <strong>{sub.sub_date}</strong>
+                      </td>
+                      <td>Period {sub.period_number}</td>
+                      <td>
+                        {sub.grade} - {sub.section}
+                      </td>
+                      <td>{sub.subject}</td>
+                      <td>{sub.absent_teacher_name}</td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            isAcked ? "badge-approved" : "badge-pending"
+                          }`}
+                        >
+                          {sub.status}
+                        </span>
+                      </td>
+                      <td>
+                        {isAcked ? (
+                          <span className="muted-text">Acknowledged</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={ackingId === sub.id}
+                            onClick={() => handleAcknowledge(sub.id)}
+                          >
+                            {ackingId === sub.id
+                              ? "Saving..."
+                              : "Acknowledge"}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section className="card">
       <div className="card-header">
         <div>
           <h1 className="card-title">My Timetable</h1>
@@ -208,7 +356,7 @@ export default function DailyTimetablePage() {
                         <td>
                           {isSub ? (
                             <span className="badge badge-instructional">
-                              [SUB] Covering {slot.absent_teacher_name}
+                              SUBSTITUTION · Covering {slot.absent_teacher_name}
                             </span>
                           ) : isOnLeave ? (
                             <span>
@@ -244,6 +392,7 @@ export default function DailyTimetablePage() {
           )}
         </>
       )}
-    </section>
+      </section>
+    </div>
   );
 }

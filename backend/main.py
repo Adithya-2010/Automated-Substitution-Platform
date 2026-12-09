@@ -143,10 +143,13 @@ CREATE TABLE IF NOT EXISTS substitutions (
     grade TEXT NOT NULL,
     section TEXT NOT NULL,
     subject TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('ASSIGNED', 'UNCOVERED')),
+    status TEXT NOT NULL CHECK (status IN ('ASSIGNED', 'ACKNOWLEDGED', 'UNCOVERED')),
     score INTEGER,
     score_breakdown TEXT,
     is_manual_override INTEGER NOT NULL DEFAULT 0,
+    is_published INTEGER NOT NULL DEFAULT 0,
+    published_at TEXT,
+    acknowledged_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (leave_id) REFERENCES leave_requests(id) ON DELETE CASCADE,
@@ -161,6 +164,7 @@ CREATE TABLE IF NOT EXISTS notifications (
     recipient_id INTEGER NOT NULL,
     title TEXT NOT NULL,
     message TEXT NOT NULL,
+    notif_type TEXT NOT NULL DEFAULT 'INFO',
     is_read INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     FOREIGN KEY (recipient_id) REFERENCES users(id)
@@ -276,6 +280,51 @@ def init_db() -> None:
             or "subject" not in class_cols
         ):
             conn.execute("DROP TABLE class_requests;")
+
+        sub_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(substitutions);").fetchall()
+        }
+        if sub_cols and "acknowledged_at" not in sub_cols:
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.execute("ALTER TABLE substitutions RENAME TO substitutions_old;")
+            conn.executescript(SCHEMA_SQL)
+            conn.execute(
+                """
+                INSERT INTO substitutions (
+                    id, leave_id, master_slot_id, sub_date, period_number,
+                    absent_teacher_id, substitute_teacher_id, grade, section,
+                    subject, status, score, score_breakdown, is_manual_override,
+                    created_at, updated_at
+                )
+                SELECT
+                    id, leave_id, master_slot_id, sub_date, period_number,
+                    absent_teacher_id, substitute_teacher_id, grade, section,
+                    subject, status, score, score_breakdown, is_manual_override,
+                    created_at, updated_at
+                FROM substitutions_old;
+                """
+            )
+            conn.execute("DROP TABLE substitutions_old;")
+            conn.execute("PRAGMA foreign_keys = ON;")
+
+        notif_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(notifications);").fetchall()
+        }
+        if notif_cols and "notif_type" not in notif_cols:
+            conn.execute(
+                "ALTER TABLE notifications ADD COLUMN notif_type TEXT NOT NULL DEFAULT 'INFO';"
+            )
+
+        for alter_stmt in (
+            "ALTER TABLE substitutions ADD COLUMN is_published INTEGER DEFAULT 0;",
+            "ALTER TABLE substitutions ADD COLUMN published_at TEXT;",
+        ):
+            try:
+                conn.execute(alter_stmt)
+            except sqlite3.OperationalError:
+                pass
 
         conn.executescript(SCHEMA_SQL)
         conn.commit()
@@ -748,7 +797,8 @@ def get_daily_timetable(
         for sub in sub_rows:
             if (
                 sub["substitute_teacher_id"] == current_user["id"]
-                and sub["status"] == "ASSIGNED"
+                and sub["status"] in ("ASSIGNED", "ACKNOWLEDGED")
+                and sub["is_published"] == 1
             ):
                 slots.append(
                     {
@@ -1007,7 +1057,8 @@ def get_weekly_timetable(
             for sub in sub_rows:
                 if (
                     sub["substitute_teacher_id"] == scoped_teacher_id
-                    and sub["status"] == "ASSIGNED"
+                    and sub["status"] in ("ASSIGNED", "ACKNOWLEDGED")
+                    and (current_user["role"] == "ADMIN" or sub["is_published"] == 1)
                 ):
                     day_slots.append(
                         {
@@ -1140,6 +1191,12 @@ def create_leave_request(
             created_at,
         ),
     )
+    notify_all_admins(
+        db=db,
+        title="New Leave Request",
+        message=f"{current_user['name']} submitted a {payload.leave_type} leave request for {date_str}.",
+        notif_type="LEAVE_SUBMITTED",
+    )
     db.commit()
 
     created = db.execute(
@@ -1250,6 +1307,17 @@ def review_leave_request(
     if payload.status == "APPROVED":
         generate_substitutions_for_leave(db, leave_id)
 
+    decision_label = "Approved" if payload.status == "APPROVED" else "Rejected"
+    remark_suffix = f" Remarks: {cleaned_remarks}" if cleaned_remarks else ""
+    create_notification(
+        db=db,
+        user_id=existing["teacher_id"],
+        title=f"Leave Request {decision_label}",
+        message=f"Your leave request for {existing['start_date']} was {decision_label.lower()}.{remark_suffix}",
+        notif_type="LEAVE_DECISION",
+    )
+    db.commit()
+
     updated = db.execute(
         """
         SELECT
@@ -1327,6 +1395,12 @@ def create_class_request(
             cleaned_reason,
             created_at,
         ),
+    )
+    notify_all_admins(
+        db=db,
+        title="New Class Request",
+        message=f"{current_user['name']} opened a class request for {grade} {section} ({subject}).",
+        notif_type="CLASS_REQUEST_OPENED",
     )
     db.commit()
 
@@ -1434,6 +1508,17 @@ def close_class_request(
         """,
         (closed_at, request_id),
     )
+    if is_admin:
+        create_notification(
+            db=db,
+            user_id=existing["teacher_id"],
+            title="Class Request Closed",
+            message=(
+                f"Your class request for {existing['grade']} {existing['section']} "
+                f"({existing['subject']}) was closed by an administrator."
+            ),
+            notif_type="CLASS_REQUEST_CLOSED",
+        )
     db.commit()
 
     updated = db.execute(
@@ -1643,7 +1728,7 @@ def _evaluate_candidates_for_slot(
         SELECT id, substitute_teacher_id, period_number
         FROM substitutions
         WHERE sub_date = ?
-          AND status = 'ASSIGNED'
+          AND status IN ('ASSIGNED', 'ACKNOWLEDGED')
           AND substitute_teacher_id IS NOT NULL
     """
     today_params: list = [sub_date]
@@ -1660,7 +1745,7 @@ def _evaluate_candidates_for_slot(
     weekly_query = """
         SELECT substitute_teacher_id, COUNT(*) AS cnt
         FROM substitutions
-        WHERE status = 'ASSIGNED'
+        WHERE status IN ('ASSIGNED', 'ACKNOWLEDGED')
           AND substitute_teacher_id IS NOT NULL
           AND sub_date BETWEEN ? AND ?
     """
@@ -1828,10 +1913,12 @@ def generate_substitutions_for_leave(
                 score,
                 score_breakdown,
                 is_manual_override,
+                is_published,
+                published_at,
                 created_at,
                 updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?)
             ON CONFLICT(sub_date, master_slot_id) DO UPDATE SET
                 leave_id = excluded.leave_id,
                 absent_teacher_id = excluded.absent_teacher_id,
@@ -1843,6 +1930,9 @@ def generate_substitutions_for_leave(
                 score = excluded.score,
                 score_breakdown = excluded.score_breakdown,
                 is_manual_override = 0,
+                is_published = 0,
+                published_at = NULL,
+                acknowledged_at = NULL,
                 updated_at = excluded.updated_at;
             """,
             (
@@ -2024,7 +2114,10 @@ def get_substitution_matrix(
     sub_by_sub_period: dict[tuple[int, int], dict] = {}
     for sub in roster:
         sub_by_absent_period[(sub["absent_teacher_id"], sub["period_number"])] = sub
-        if sub["status"] == "ASSIGNED" and sub["substitute_teacher_id"] is not None:
+        if (
+            sub["status"] in ("ASSIGNED", "ACKNOWLEDGED")
+            and sub["substitute_teacher_id"] is not None
+        ):
             sub_by_sub_period[(sub["substitute_teacher_id"], sub["period_number"])] = sub
 
     matrix_rows: list[dict] = []
@@ -2051,6 +2144,7 @@ def get_substitution_matrix(
                         "absent_teacher_name": covering_sub["absent_teacher_name"],
                         "substitute_teacher_name": covering_sub["substitute_teacher_name"],
                         "score_breakdown": breakdown,
+                        "sub_status": covering_sub["status"],
                         "is_manual_override": bool(covering_sub["is_manual_override"]),
                         "is_class_request": "Open Class Request" in breakdown,
                         "is_instructional": 1,
@@ -2060,7 +2154,10 @@ def get_substitution_matrix(
                 on_leave_period = p in leave_periods_by_teacher.get(t_id, set())
                 absent_sub = sub_by_absent_period.get((t_id, p))
                 if on_leave_period and (reg["is_instructional"] == 1 or absent_sub is not None):
-                    if absent_sub is not None and absent_sub["status"] == "ASSIGNED":
+                    if absent_sub is not None and absent_sub["status"] in (
+                        "ASSIGNED",
+                        "ACKNOWLEDGED",
+                    ):
                         slot_type = "ABSENT_COVERED"
                     else:
                         slot_type = "ABSENT_UNCOVERED"
@@ -2078,6 +2175,7 @@ def get_substitution_matrix(
                                 absent_sub["substitute_teacher_name"] if absent_sub else None
                             ),
                             "score_breakdown": breakdown,
+                            "sub_status": absent_sub["status"] if absent_sub else None,
                             "is_manual_override": (
                                 bool(absent_sub["is_manual_override"]) if absent_sub else False
                             ),
@@ -2198,6 +2296,7 @@ def assign_substitution_manually(
 
     now_iso = datetime.now(timezone.utc).isoformat()
     cleaned_reason = (payload.reason or "").strip()
+
     if payload.substitute_teacher_id is None:
         breakdown = (
             f"Marked Uncovered: {cleaned_reason}"
@@ -2212,6 +2311,9 @@ def assign_substitution_manually(
                 score = NULL,
                 score_breakdown = ?,
                 is_manual_override = 1,
+                is_published = 0,
+                published_at = NULL,
+                acknowledged_at = NULL,
                 updated_at = ?
             WHERE id = ?;
             """,
@@ -2246,6 +2348,9 @@ def assign_substitution_manually(
                 score = NULL,
                 score_breakdown = ?,
                 is_manual_override = 1,
+                is_published = 0,
+                published_at = NULL,
+                acknowledged_at = NULL,
                 updated_at = ?
             WHERE id = ?;
             """,
@@ -2253,6 +2358,254 @@ def assign_substitution_manually(
         )
 
     db.commit()
+    updated = db.execute(
+        """
+        SELECT
+            s.*,
+            absent_u.full_name AS absent_teacher_name,
+            absent_u.email AS absent_teacher_email,
+            sub_u.full_name AS substitute_teacher_name,
+            sub_u.email AS substitute_teacher_email
+        FROM substitutions s
+        JOIN users absent_u ON absent_u.id = s.absent_teacher_id
+        LEFT JOIN users sub_u ON sub_u.id = s.substitute_teacher_id
+        WHERE s.id = ?;
+        """,
+        (sub_id,),
+    ).fetchone()
+    return dict(updated)
+
+
+def create_notification(
+    db: sqlite3.Connection,
+    user_id: int,
+    title: str,
+    message: str,
+    notif_type: str = "INFO",
+) -> None:
+    """Insert an in-app notification for a recipient user."""
+    db.execute(
+        """
+        INSERT INTO notifications (recipient_id, title, message, notif_type, is_read, created_at)
+        VALUES (?, ?, ?, ?, 0, ?);
+        """,
+        (
+            user_id,
+            title,
+            message,
+            notif_type,
+            datetime.now(timezone.utc).isoformat(),
+        ),
+    )
+
+
+def notify_all_admins(
+    db: sqlite3.Connection,
+    title: str,
+    message: str,
+    notif_type: str = "INFO",
+) -> None:
+    """Insert an in-app notification for every active ADMIN user."""
+    admins = db.execute("SELECT id FROM users WHERE role = 'ADMIN';").fetchall()
+    for admin in admins:
+        create_notification(
+            db=db,
+            user_id=admin["id"],
+            title=title,
+            message=message,
+            notif_type=notif_type,
+        )
+
+
+@app.get("/api/notifications")
+def get_my_notifications(
+    current_user: dict = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return notifications for the logged-in user and the unread count."""
+    rows = db.execute(
+        """
+        SELECT id, recipient_id, title, message, notif_type, is_read, created_at
+        FROM notifications
+        WHERE recipient_id = ?
+        ORDER BY created_at DESC, id DESC;
+        """,
+        (current_user["id"],),
+    ).fetchall()
+    notifications = [dict(r) for r in rows]
+    unread_count = sum(1 for n in notifications if n["is_read"] == 0)
+    return {
+        "notifications": notifications,
+        "unread_count": unread_count,
+    }
+
+
+@app.patch("/api/notifications/read-all")
+def mark_all_notifications_read(
+    current_user: dict = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Mark all notifications for the current user as read."""
+    db.execute(
+        "UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND is_read = 0;",
+        (current_user["id"],),
+    )
+    db.commit()
+    return {"status": "ok"}
+
+
+@app.patch("/api/notifications/{notif_id}/read")
+def mark_notification_read(
+    notif_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Mark a single notification as read for its recipient."""
+    row = db.execute(
+        "SELECT * FROM notifications WHERE id = ?;",
+        (notif_id,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Record not found",
+        )
+    if row["recipient_id"] != current_user["id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to update this notification.",
+        )
+
+    db.execute("UPDATE notifications SET is_read = 1 WHERE id = ?;", (notif_id,))
+    db.commit()
+    return {"id": notif_id, "is_read": 1}
+
+
+@app.post("/api/substitutions/publish")
+def publish_substitutions(
+    payload: GenerateSubstitutionsRequest,
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Confirm and publish all unpublished assigned substitutions for a date and notify teachers."""
+    target_date = _parse_iso_date(payload.date)
+    date_str = target_date.isoformat()
+
+    to_publish = db.execute(
+        """
+        SELECT
+            s.*,
+            absent_u.full_name AS absent_teacher_name
+        FROM substitutions s
+        JOIN users absent_u ON absent_u.id = s.absent_teacher_id
+        WHERE s.sub_date = ?
+          AND s.status = 'ASSIGNED'
+          AND COALESCE(s.is_published, 0) = 0;
+        """,
+        (date_str,),
+    ).fetchall()
+
+    if not to_publish:
+        return {"published_count": 0}
+
+    db.execute(
+        """
+        UPDATE substitutions
+        SET is_published = 1,
+            published_at = CURRENT_TIMESTAMP
+        WHERE sub_date = ?
+          AND status = 'ASSIGNED'
+          AND COALESCE(is_published, 0) = 0;
+        """,
+        (date_str,),
+    )
+
+    for sub in to_publish:
+        if sub["substitute_teacher_id"] is not None:
+            create_notification(
+                db=db,
+                user_id=sub["substitute_teacher_id"],
+                title="New Substitution Duty",
+                message=(
+                    f"You are scheduled to cover {sub['grade']} {sub['section']} ({sub['subject']}) "
+                    f"for {sub['absent_teacher_name']} on {sub['sub_date']} during Period {sub['period_number']}."
+                ),
+                notif_type="SUBSTITUTION_PUBLISHED",
+            )
+
+    db.commit()
+    return {"published_count": len(to_publish)}
+
+
+@app.get("/api/substitutions/my")
+def get_my_substitutions(
+    current_user: dict = Depends(require_teacher),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return all published substitution duties assigned to the logged-in teacher."""
+    rows = db.execute(
+        """
+        SELECT
+            s.*,
+            absent_u.full_name AS absent_teacher_name,
+            absent_u.email AS absent_teacher_email
+        FROM substitutions s
+        JOIN users absent_u ON absent_u.id = s.absent_teacher_id
+        WHERE s.substitute_teacher_id = ?
+          AND s.status IN ('ASSIGNED', 'ACKNOWLEDGED')
+          AND COALESCE(s.is_published, 0) = 1
+        ORDER BY s.sub_date DESC, s.period_number ASC, s.id DESC;
+        """,
+        (current_user["id"],),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.patch("/api/substitutions/{sub_id}/acknowledge")
+def acknowledge_substitution(
+    sub_id: int,
+    current_user: dict = Depends(require_teacher),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Acknowledge an assigned substitution duty and notify admins."""
+    sub = db.execute(
+        "SELECT * FROM substitutions WHERE id = ?;",
+        (sub_id,),
+    ).fetchone()
+    if sub is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Record not found",
+        )
+    if sub["substitute_teacher_id"] != current_user["id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not assigned to this substitution.",
+        )
+
+    if sub["status"] != "ACKNOWLEDGED":
+        now_iso = datetime.now(timezone.utc).isoformat()
+        db.execute(
+            """
+            UPDATE substitutions
+            SET status = 'ACKNOWLEDGED',
+                acknowledged_at = ?,
+                updated_at = ?
+            WHERE id = ?;
+            """,
+            (now_iso, now_iso, sub_id),
+        )
+        notify_all_admins(
+            db=db,
+            title="Substitution Acknowledged",
+            message=(
+                f"{current_user['name']} acknowledged Period {sub['period_number']} "
+                f"({sub['grade']} {sub['section']}) on {sub['sub_date']}."
+            ),
+            notif_type="SUBSTITUTION_ACK",
+        )
+        db.commit()
+
     updated = db.execute(
         """
         SELECT
