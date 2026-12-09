@@ -116,3 +116,35 @@ export async function getDailyTimetable(dateStr) {
   const query = dateStr ? `?date=${encodeURIComponent(dateStr)}` : "";
   return apiRequest(`/api/timetable/daily${query}`, { method: "GET" });
 }
+
+export async function createLeaveRequest(leaveDate, leaveType, reason) {
+  return apiRequest("/api/leaves", {
+    method: "POST",
+    body: JSON.stringify({
+      leave_date: leaveDate,
+      leave_type: leaveType,
+      reason: reason || null,
+    }),
+  });
+}
+
+export async function getMyLeaves() {
+  return apiRequest("/api/leaves/my", { method: "GET" });
+}
+
+export async function getAllLeaves(statusFilter = "PENDING") {
+  const query = statusFilter
+    ? `?status=${encodeURIComponent(statusFilter)}`
+    : "";
+  return apiRequest(`/api/leaves${query}`, { method: "GET" });
+}
+
+export async function reviewLeaveRequest(leaveId, status, adminRemarks) {
+  return apiRequest(`/api/leaves/${leaveId}/review`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      status,
+      admin_remarks: adminRemarks || null,
+    }),
+  });
+}

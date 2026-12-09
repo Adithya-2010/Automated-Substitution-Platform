@@ -5,9 +5,11 @@ import {
   getToken,
   setUnauthorizedHandler,
 } from "./api";
+import AdminLeaveApprovalPage from "./components/AdminLeaveApprovalPage";
 import DailyTimetablePage from "./components/DailyTimetablePage";
 import LoginPage from "./components/LoginPage";
 import Navbar from "./components/Navbar";
+import TeacherLeavePage from "./components/TeacherLeavePage";
 import TimetableSetupPage from "./components/TimetableSetupPage";
 
 const TAB_PLACEHOLDERS = {
@@ -146,8 +148,12 @@ export default function App() {
       <main className="main-container">
         {activeTab === "timetable-holidays" && user.role === "ADMIN" ? (
           <TimetableSetupPage />
+        ) : activeTab === "leave-approvals" && user.role === "ADMIN" ? (
+          <AdminLeaveApprovalPage />
         ) : activeTab === "timetable" && user.role === "TEACHER" ? (
           <DailyTimetablePage />
+        ) : activeTab === "request-leave" && user.role === "TEACHER" ? (
+          <TeacherLeavePage />
         ) : (
           <section className="card">
             <div className="card-header">

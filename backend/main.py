@@ -1,10 +1,10 @@
 from contextlib import asynccontextmanager
 import csv
-from datetime import date as dt_date
+from datetime import date as dt_date, datetime, timezone
 import io
 from pathlib import Path
 import sqlite3
-from typing import Generator
+from typing import Generator, Literal
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -46,17 +46,23 @@ CREATE TABLE IF NOT EXISTS master_timetable_slots (
 CREATE TABLE IF NOT EXISTS leave_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     teacher_id INTEGER NOT NULL,
-    leave_type TEXT NOT NULL CHECK (leave_type IN ('PLANNED', 'UNPLANNED')),
+    leave_type TEXT NOT NULL CHECK (
+        leave_type IN ('PLANNED', 'UNPLANNED', 'FULL_DAY', 'HALF_DAY_MORNING', 'HALF_DAY_AFTERNOON')
+    ),
     scope TEXT NOT NULL CHECK (scope IN ('FULL_DAY', 'SPECIFIC_PERIODS')),
     start_date TEXT NOT NULL,
     end_date TEXT NOT NULL CHECK (end_date >= start_date),
     reason TEXT,
     status TEXT NOT NULL CHECK (
-        status IN ('PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'AUTO_ACTIVE')
+        status IN ('PENDING', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'AUTO_ACTIVE')
     ),
     admin_acknowledged INTEGER NOT NULL DEFAULT 0,
+    admin_remarks TEXT,
+    reviewed_by INTEGER,
+    reviewed_at TEXT,
     created_at TEXT NOT NULL,
-    FOREIGN KEY (teacher_id) REFERENCES users(id)
+    FOREIGN KEY (teacher_id) REFERENCES users(id),
+    FOREIGN KEY (reviewed_by) REFERENCES users(id)
 );
 
 CREATE TABLE IF NOT EXISTS leave_period_items (
@@ -171,10 +177,36 @@ class HolidayCreate(BaseModel):
     label: str | None = None
 
 
+class LeaveCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    leave_date: str
+    leave_type: Literal[
+        "FULL_DAY", "HALF_DAY_MORNING", "HALF_DAY_AFTERNOON", "PLANNED"
+    ] = "FULL_DAY"
+    reason: str | None = None
+
+
+class LeaveReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["APPROVED", "REJECTED"]
+    admin_remarks: str | None = None
+
+
 def init_db() -> None:
     """Create all database tables if they do not already exist."""
     conn = get_db_connection()
     try:
+        # Ensure Sprint 2 leave_requests columns/constraints are up to date on empty DBs
+        cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(leave_requests);").fetchall()
+        }
+        if cols and "admin_remarks" not in cols:
+            row_count = conn.execute("SELECT COUNT(*) FROM leave_requests;").fetchone()[0]
+            if row_count == 0:
+                conn.execute("DROP TABLE leave_requests;")
         conn.executescript(SCHEMA_SQL)
         conn.commit()
     finally:
@@ -624,3 +656,218 @@ def get_daily_timetable(
         "reason": None,
         "slots": [dict(row) for row in rows],
     }
+
+
+def _serialize_leave_row(row: sqlite3.Row) -> dict:
+    data = dict(row)
+    data["leave_date"] = row["start_date"]
+    return data
+
+
+@app.post("/api/leaves", status_code=status.HTTP_201_CREATED)
+def create_leave_request(
+    payload: LeaveCreate,
+    current_user: dict = Depends(require_teacher),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Submit a new planned leave request for the authenticated teacher."""
+    try:
+        target_date = dt_date.fromisoformat(payload.leave_date.strip())
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid leave_date format. Expected YYYY-MM-DD.",
+        ) from exc
+
+    date_str = target_date.isoformat()
+    if target_date.isoweekday() >= 6:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot request leave on a weekend ({target_date.strftime('%A')}).",
+        )
+
+    holiday = db.execute(
+        "SELECT holiday_date, label FROM holidays WHERE holiday_date = ?;",
+        (date_str,),
+    ).fetchone()
+    if holiday is not None:
+        label = holiday["label"] or "Declared Holiday"
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot request leave on a declared holiday ({label}).",
+        )
+
+    existing = db.execute(
+        """
+        SELECT id FROM leave_requests
+        WHERE teacher_id = ?
+          AND start_date = ?
+          AND status IN ('PENDING', 'PENDING_APPROVAL', 'APPROVED');
+        """,
+        (current_user["id"], date_str),
+    ).fetchone()
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You already have a pending or approved leave request on this date.",
+        )
+
+    cleaned_reason = (payload.reason or "").strip() or None
+    if cleaned_reason and len(cleaned_reason) > 300:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Reason must be 300 characters or fewer.",
+        )
+
+    scope = (
+        "FULL_DAY"
+        if payload.leave_type in ("FULL_DAY", "PLANNED")
+        else "SPECIFIC_PERIODS"
+    )
+    created_at = datetime.now(timezone.utc).isoformat()
+
+    cursor = db.execute(
+        """
+        INSERT INTO leave_requests (
+            teacher_id,
+            leave_type,
+            scope,
+            start_date,
+            end_date,
+            reason,
+            status,
+            admin_acknowledged,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, ?);
+        """,
+        (
+            current_user["id"],
+            payload.leave_type,
+            scope,
+            date_str,
+            date_str,
+            cleaned_reason,
+            created_at,
+        ),
+    )
+    db.commit()
+
+    created = db.execute(
+        "SELECT * FROM leave_requests WHERE id = ?;",
+        (cursor.lastrowid,),
+    ).fetchone()
+    return _serialize_leave_row(created)
+
+
+@app.get("/api/leaves/my")
+def get_my_leaves(
+    current_user: dict = Depends(require_teacher),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return all leave requests submitted by the authenticated teacher."""
+    rows = db.execute(
+        """
+        SELECT *
+        FROM leave_requests
+        WHERE teacher_id = ?
+        ORDER BY start_date DESC, id DESC;
+        """,
+        (current_user["id"],),
+    ).fetchall()
+    return [_serialize_leave_row(row) for row in rows]
+
+
+@app.get("/api/leaves")
+def list_all_leaves(
+    leave_status: str | None = Query(default=None, alias="status"),
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return leave requests joined with teacher details, optionally filtered by status."""
+    base_query = """
+        SELECT
+            lr.*,
+            u.full_name AS teacher_name,
+            u.email AS teacher_email
+        FROM leave_requests lr
+        JOIN users u ON u.id = lr.teacher_id
+    """
+    params: list = []
+
+    if leave_status is not None:
+        normalized = leave_status.strip().upper()
+        if normalized not in ("PENDING", "APPROVED", "REJECTED", "ALL"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="status must be PENDING, APPROVED, REJECTED, or ALL.",
+            )
+        if normalized != "ALL":
+            base_query += " WHERE lr.status = ?"
+            params.append(normalized)
+
+    base_query += " ORDER BY lr.start_date DESC, lr.id DESC;"
+    rows = db.execute(base_query, params).fetchall()
+    return [_serialize_leave_row(row) for row in rows]
+
+
+@app.patch("/api/leaves/{leave_id}/review")
+def review_leave_request(
+    leave_id: int,
+    payload: LeaveReviewRequest,
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Approve or reject a pending leave request with optional admin remarks."""
+    existing = db.execute(
+        "SELECT * FROM leave_requests WHERE id = ?;",
+        (leave_id,),
+    ).fetchone()
+    if existing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Record not found",
+        )
+
+    if existing["status"] not in ("PENDING", "PENDING_APPROVAL"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Leave request is already {existing['status']} and cannot be reviewed.",
+        )
+
+    cleaned_remarks = (payload.admin_remarks or "").strip() or None
+    reviewed_at = datetime.now(timezone.utc).isoformat()
+
+    db.execute(
+        """
+        UPDATE leave_requests
+        SET status = ?,
+            admin_remarks = ?,
+            reviewed_by = ?,
+            reviewed_at = ?,
+            admin_acknowledged = 1
+        WHERE id = ?;
+        """,
+        (
+            payload.status,
+            cleaned_remarks,
+            current_user["id"],
+            reviewed_at,
+            leave_id,
+        ),
+    )
+    db.commit()
+
+    updated = db.execute(
+        """
+        SELECT
+            lr.*,
+            u.full_name AS teacher_name,
+            u.email AS teacher_email
+        FROM leave_requests lr
+        JOIN users u ON u.id = lr.teacher_id
+        WHERE lr.id = ?;
+        """,
+        (leave_id,),
+    ).fetchone()
+    return _serialize_leave_row(updated)
