@@ -177,3 +177,20 @@ export async function closeClassRequest(requestId) {
     method: "PATCH",
   });
 }
+
+export async function getEngineSettings() {
+  return apiRequest("/api/engine-settings", { method: "GET" });
+}
+
+export async function updateEngineSettings(settings) {
+  return apiRequest("/api/engine-settings", {
+    method: "PUT",
+    body: JSON.stringify({
+      w_exact_class: Number(settings.w_exact_class),
+      w_same_grade: Number(settings.w_same_grade),
+      w_weekly_penalty: Number(settings.w_weekly_penalty),
+      max_consecutive_periods: Number(settings.max_consecutive_periods),
+      max_weekly_subs: Number(settings.max_weekly_subs),
+    }),
+  });
+}

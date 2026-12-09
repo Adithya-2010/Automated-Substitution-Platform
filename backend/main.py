@@ -205,6 +205,16 @@ class ClassRequestCreate(BaseModel):
     reason: str | None = None
 
 
+class EngineSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    w_exact_class: int
+    w_same_grade: int
+    w_weekly_penalty: int
+    max_consecutive_periods: int
+    max_weekly_subs: int
+
+
 def init_db() -> None:
     """Create all database tables if they do not already exist."""
     conn = get_db_connection()
@@ -1079,4 +1089,101 @@ def close_class_request(
         """,
         (request_id,),
     ).fetchone()
+    return dict(updated)
+
+
+def _ensure_engine_settings_row(db: sqlite3.Connection) -> sqlite3.Row:
+    """Fetch row id=1 from engine_settings, inserting defaults if missing."""
+    row = db.execute("SELECT * FROM engine_settings WHERE id = 1;").fetchone()
+    if row is None:
+        db.execute(
+            """
+            INSERT INTO engine_settings (
+                id,
+                w_exact_class,
+                w_same_grade,
+                w_weekly_penalty,
+                max_consecutive_periods,
+                max_weekly_subs
+            )
+            VALUES (1, 100, 50, 20, 3, 6);
+            """
+        )
+        db.commit()
+        row = db.execute("SELECT * FROM engine_settings WHERE id = 1;").fetchone()
+    return row
+
+
+@app.get("/api/engine-settings")
+def get_engine_settings(
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return the global substitution engine scoring weights and workload caps."""
+    row = _ensure_engine_settings_row(db)
+    return dict(row)
+
+
+@app.put("/api/engine-settings")
+def update_engine_settings(
+    payload: EngineSettingsUpdate,
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Validate and update the global substitution engine settings (id=1)."""
+    if payload.w_exact_class < 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="w_exact_class must be 0 or greater.",
+        )
+    if payload.w_same_grade < 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="w_same_grade must be 0 or greater.",
+        )
+    if payload.w_weekly_penalty < 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="w_weekly_penalty must be 0 or greater.",
+        )
+    if payload.max_consecutive_periods < 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="max_consecutive_periods must be at least 1.",
+        )
+    if payload.max_weekly_subs < 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="max_weekly_subs must be at least 1.",
+        )
+
+    db.execute(
+        """
+        INSERT INTO engine_settings (
+            id,
+            w_exact_class,
+            w_same_grade,
+            w_weekly_penalty,
+            max_consecutive_periods,
+            max_weekly_subs
+        )
+        VALUES (1, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            w_exact_class = excluded.w_exact_class,
+            w_same_grade = excluded.w_same_grade,
+            w_weekly_penalty = excluded.w_weekly_penalty,
+            max_consecutive_periods = excluded.max_consecutive_periods,
+            max_weekly_subs = excluded.max_weekly_subs;
+        """,
+        (
+            payload.w_exact_class,
+            payload.w_same_grade,
+            payload.w_weekly_penalty,
+            payload.max_consecutive_periods,
+            payload.max_weekly_subs,
+        ),
+    )
+    db.commit()
+
+    updated = db.execute("SELECT * FROM engine_settings WHERE id = 1;").fetchone()
     return dict(updated)

@@ -7,6 +7,7 @@ import {
 } from "./api";
 import AdminLeaveApprovalPage from "./components/AdminLeaveApprovalPage";
 import DailyTimetablePage from "./components/DailyTimetablePage";
+import EngineSettingsPage from "./components/EngineSettingsPage";
 import LoginPage from "./components/LoginPage";
 import Navbar from "./components/Navbar";
 import TeacherClassRequestPage from "./components/TeacherClassRequestPage";
@@ -151,6 +152,8 @@ export default function App() {
           <TimetableSetupPage />
         ) : activeTab === "leave-approvals" && user.role === "ADMIN" ? (
           <AdminLeaveApprovalPage />
+        ) : activeTab === "engine-settings" && user.role === "ADMIN" ? (
+          <EngineSettingsPage />
         ) : activeTab === "timetable" && user.role === "TEACHER" ? (
           <DailyTimetablePage />
         ) : activeTab === "request-leave" && user.role === "TEACHER" ? (
