@@ -6,6 +6,7 @@ import {
   setUnauthorizedHandler,
 } from "./api";
 import AdminLeaveApprovalPage from "./components/AdminLeaveApprovalPage";
+import AnalyticsPage from "./components/AnalyticsPage";
 import DailyTimetablePage from "./components/DailyTimetablePage";
 import EngineSettingsPage from "./components/EngineSettingsPage";
 import LoginPage from "./components/LoginPage";
@@ -157,6 +158,8 @@ export default function App() {
           <AdminLeaveApprovalPage />
         ) : activeTab === "engine-settings" && user.role === "ADMIN" ? (
           <EngineSettingsPage />
+        ) : activeTab === "analytics" && user.role === "ADMIN" ? (
+          <AnalyticsPage />
         ) : activeTab === "timetable" && user.role === "TEACHER" ? (
           <DailyTimetablePage />
         ) : activeTab === "request-leave" && user.role === "TEACHER" ? (

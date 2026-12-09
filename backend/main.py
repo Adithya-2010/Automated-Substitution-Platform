@@ -2622,3 +2622,186 @@ def acknowledge_substitution(
         (sub_id,),
     ).fetchone()
     return dict(updated)
+
+
+@app.get("/api/analytics/summary")
+def get_analytics_summary(
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return KPI metrics, teacher workload fairness, and leave/subject breakdowns."""
+    start_iso = _parse_iso_date(start_date).isoformat() if start_date else None
+    end_iso = _parse_iso_date(end_date).isoformat() if end_date else None
+
+    if start_iso and end_iso and end_iso < start_iso:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="end_date must be on or after start_date.",
+        )
+
+    sub_clauses: list[str] = []
+    sub_params: list = []
+    if start_iso:
+        sub_clauses.append("sub_date >= ?")
+        sub_params.append(start_iso)
+    if end_iso:
+        sub_clauses.append("sub_date <= ?")
+        sub_params.append(end_iso)
+    sub_where = f"WHERE {' AND '.join(sub_clauses)}" if sub_clauses else ""
+
+    kpi_row = db.execute(
+        f"""
+        SELECT
+            COUNT(*) AS total_slots,
+            COALESCE(SUM(CASE WHEN status IN ('ASSIGNED', 'ACKNOWLEDGED') THEN 1 ELSE 0 END), 0) AS assigned_count,
+            COALESCE(SUM(CASE WHEN status = 'ACKNOWLEDGED' THEN 1 ELSE 0 END), 0) AS acknowledged_count,
+            COALESCE(SUM(CASE WHEN status = 'UNCOVERED' THEN 1 ELSE 0 END), 0) AS uncovered_count
+        FROM substitutions
+        {sub_where};
+        """,
+        sub_params,
+    ).fetchone()
+
+    total_slots = kpi_row["total_slots"]
+    assigned_count = kpi_row["assigned_count"]
+    acknowledged_count = kpi_row["acknowledged_count"]
+    uncovered_count = kpi_row["uncovered_count"]
+    coverage_rate = (
+        round((assigned_count / total_slots) * 100, 1) if total_slots > 0 else 100.0
+    )
+
+    leave_clauses = ["status = 'APPROVED'"]
+    leave_params: list = []
+    if start_iso:
+        leave_clauses.append("start_date >= ?")
+        leave_params.append(start_iso)
+    if end_iso:
+        leave_clauses.append("start_date <= ?")
+        leave_params.append(end_iso)
+    leave_where = f"WHERE {' AND '.join(leave_clauses)}"
+
+    approved_leaves_count = db.execute(
+        f"SELECT COUNT(*) FROM leave_requests {leave_where};",
+        leave_params,
+    ).fetchone()[0]
+
+    open_class_requests_count = db.execute(
+        "SELECT COUNT(*) FROM class_requests WHERE status = 'OPEN';"
+    ).fetchone()[0]
+
+    settings = dict(_ensure_engine_settings_row(db))
+    max_weekly_subs = settings["max_weekly_subs"]
+    week_start, week_end = _get_week_bounds(dt_date.today())
+
+    weekly_map = {
+        r["substitute_teacher_id"]: r["cnt"]
+        for r in db.execute(
+            """
+            SELECT substitute_teacher_id, COUNT(*) AS cnt
+            FROM substitutions
+            WHERE status IN ('ASSIGNED', 'ACKNOWLEDGED')
+              AND substitute_teacher_id IS NOT NULL
+              AND sub_date BETWEEN ? AND ?
+            GROUP BY substitute_teacher_id;
+            """,
+            (week_start, week_end),
+        ).fetchall()
+    }
+
+    range_sub_clauses = [
+        "status IN ('ASSIGNED', 'ACKNOWLEDGED')",
+        "substitute_teacher_id IS NOT NULL",
+    ]
+    range_sub_params: list = []
+    if start_iso:
+        range_sub_clauses.append("sub_date >= ?")
+        range_sub_params.append(start_iso)
+    if end_iso:
+        range_sub_clauses.append("sub_date <= ?")
+        range_sub_params.append(end_iso)
+    range_sub_where = f"WHERE {' AND '.join(range_sub_clauses)}"
+
+    range_map: dict[int, tuple[int, int]] = {}
+    for r in db.execute(
+        f"""
+        SELECT
+            substitute_teacher_id,
+            COUNT(*) AS total_cnt,
+            COALESCE(SUM(CASE WHEN status = 'ACKNOWLEDGED' THEN 1 ELSE 0 END), 0) AS ack_cnt
+        FROM substitutions
+        {range_sub_where}
+        GROUP BY substitute_teacher_id;
+        """,
+        range_sub_params,
+    ).fetchall():
+        range_map[r["substitute_teacher_id"]] = (r["total_cnt"], r["ack_cnt"])
+
+    teachers = db.execute(
+        "SELECT id, full_name, email FROM users WHERE role = 'TEACHER' ORDER BY full_name ASC;"
+    ).fetchall()
+
+    teacher_workload = []
+    for t in teachers:
+        t_id = t["id"]
+        total_subs, ack_subs = range_map.get(t_id, (0, 0))
+        teacher_workload.append(
+            {
+                "teacher_id": t_id,
+                "full_name": t["full_name"],
+                "email": t["email"],
+                "weekly_subs": weekly_map.get(t_id, 0),
+                "total_subs": total_subs,
+                "acknowledged_subs": ack_subs,
+                "max_weekly_subs": max_weekly_subs,
+            }
+        )
+    teacher_workload.sort(key=lambda x: (-x["total_subs"], x["full_name"].lower()))
+
+    leaves_by_type = [
+        dict(r)
+        for r in db.execute(
+            f"""
+            SELECT leave_type, COUNT(*) AS count
+            FROM leave_requests
+            {leave_where}
+            GROUP BY leave_type
+            ORDER BY count DESC, leave_type ASC;
+            """,
+            leave_params,
+        ).fetchall()
+    ]
+
+    subs_by_subject = [
+        dict(r)
+        for r in db.execute(
+            f"""
+            SELECT subject, COUNT(*) AS count
+            FROM substitutions
+            {sub_where}
+            GROUP BY subject
+            ORDER BY count DESC, subject ASC;
+            """,
+            sub_params,
+        ).fetchall()
+    ]
+
+    return {
+        "start_date": start_iso,
+        "end_date": end_iso,
+        "week_start": week_start,
+        "week_end": week_end,
+        "kpis": {
+            "total_slots": total_slots,
+            "assigned_count": assigned_count,
+            "acknowledged_count": acknowledged_count,
+            "uncovered_count": uncovered_count,
+            "coverage_rate": coverage_rate,
+            "approved_leaves_count": approved_leaves_count,
+            "open_class_requests_count": open_class_requests_count,
+        },
+        "teacher_workload": teacher_workload,
+        "leaves_by_type": leaves_by_type,
+        "subs_by_subject": subs_by_subject,
+    }
