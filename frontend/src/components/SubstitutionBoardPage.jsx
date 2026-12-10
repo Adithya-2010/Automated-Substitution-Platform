@@ -6,6 +6,7 @@ import {
   getSubstitutionMatrix,
   publishSubstitutions,
 } from "../api";
+import { getPeriodInfo, PERIOD_SCHEDULE } from "../constants/schedule";
 
 function getTodayIsoDate() {
   const now = new Date();
@@ -241,6 +242,10 @@ export default function SubstitutionBoardPage() {
       !r.is_published
   ).length;
   const hasPublishedSlots = roster.some((r) => r.is_published === 1);
+  const visiblePeriods = PERIOD_SCHEDULE.slice(
+    0,
+    matrixData?.periods_count || 11
+  );
 
   return (
     <div className="page-stack">
@@ -433,6 +438,19 @@ export default function SubstitutionBoardPage() {
           </div>
         )}
 
+        {!matrixData?.is_holiday && matrixData?.sat_mode === "CEP_ONLY" && (
+          <div
+            className="alert-warning"
+            role="status"
+            style={{ marginBottom: "1rem" }}
+          >
+            <strong>
+              Special CEP-Only Working Saturday — CEP Faculty &amp; Sections
+              Only (Ends 03:10 PM)
+            </strong>
+          </div>
+        )}
+
         <div
           className="card-header"
           style={{ marginTop: "0.5rem", marginBottom: "0.75rem" }}
@@ -470,8 +488,16 @@ export default function SubstitutionBoardPage() {
               <thead>
                 <tr>
                   <th className="matrix-sticky-col">Faculty Member</th>
-                  {[1, 2, 3, 4, 5, 6].map((p) => (
-                    <th key={p}>Period {p}</th>
+                  {visiblePeriods.map((pInfo) => (
+                    <th key={pInfo.periodNumber}>
+                      <div>
+                        {pInfo.label}{" "}
+                        {pInfo.isCep && (
+                          <span className="badge badge-cep">CEP</span>
+                        )}
+                      </div>
+                      <span className="period-time-sub">{pInfo.time}</span>
+                    </th>
                   ))}
                 </tr>
               </thead>
@@ -613,13 +639,18 @@ export default function SubstitutionBoardPage() {
               <tbody>
                 {roster.map((item) => {
                   const isUncovered = item.status === "UNCOVERED";
+                  const pInfo = getPeriodInfo(item.period_number);
                   return (
                     <tr
                       key={item.id}
                       className={isUncovered ? "row-uncovered" : undefined}
                     >
                       <td>
-                        <strong>Period {item.period_number}</strong>
+                        <strong>Period {item.period_number}</strong>{" "}
+                        {pInfo.isCep && (
+                          <span className="badge badge-cep">CEP</span>
+                        )}
+                        <span className="period-time-sub">{pInfo.time}</span>
                       </td>
                       <td>
                         {item.grade} - {item.section}

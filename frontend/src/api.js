@@ -91,6 +91,13 @@ export async function uploadMasterTimetable(file) {
   });
 }
 
+export async function importMasterTimetableText(rawText) {
+  return apiRequest("/api/timetable/import-paste", {
+    method: "POST",
+    body: JSON.stringify({ raw_text: rawText }),
+  });
+}
+
 export async function getMasterTimetable() {
   return apiRequest("/api/timetable/master", { method: "GET" });
 }
@@ -108,6 +115,28 @@ export async function saveHoliday(holidayDate, description) {
 
 export async function deleteHoliday(holidayDate) {
   return apiRequest(`/api/holidays/${encodeURIComponent(holidayDate)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function getWorkingSaturdays() {
+  return apiRequest("/api/working-saturdays", { method: "GET" });
+}
+
+export async function saveWorkingSaturday({ satDate, dayOfWeek, mode, note }) {
+  return apiRequest("/api/working-saturdays", {
+    method: "POST",
+    body: JSON.stringify({
+      sat_date: satDate,
+      day_of_week: Number(dayOfWeek),
+      mode,
+      note: note || null,
+    }),
+  });
+}
+
+export async function deleteWorkingSaturday(id) {
+  return apiRequest(`/api/working-saturdays/${id}`, {
     method: "DELETE",
   });
 }

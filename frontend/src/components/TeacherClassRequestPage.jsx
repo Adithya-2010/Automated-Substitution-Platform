@@ -3,6 +3,7 @@ import {
   closeClassRequest,
   createClassRequest,
   getMyClassRequests,
+  getTimetableOptions,
 } from "../api";
 
 function getStatusBadgeClass(status) {
@@ -15,9 +16,17 @@ function formatIsoDate(isoString) {
 }
 
 export default function TeacherClassRequestPage() {
-  const [grade, setGrade] = useState("Grade 10");
-  const [section, setSection] = useState("A");
+  const [options, setOptions] = useState({
+    grades: [],
+    sections: [],
+    subjects: [],
+  });
+  const [grade, setGrade] = useState("");
+  const [customGrade, setCustomGrade] = useState("");
+  const [section, setSection] = useState("");
+  const [customSection, setCustomSection] = useState("");
   const [subject, setSubject] = useState("");
+  const [customSubject, setCustomSubject] = useState("");
   const [reason, setReason] = useState("");
 
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -44,25 +53,66 @@ export default function TeacherClassRequestPage() {
 
   useEffect(() => {
     loadMyClassRequests();
+    getTimetableOptions()
+      .then((data) => {
+        const grades = [...(data.grades || [])].sort((a, b) => {
+          const numA = Number(String(a).replace(/\D+/g, ""));
+          const numB = Number(String(b).replace(/\D+/g, ""));
+          if (!Number.isNaN(numA) && !Number.isNaN(numB) && numA !== numB) {
+            return numA - numB;
+          }
+          return String(a).localeCompare(String(b));
+        });
+        const sections = [...(data.sections || [])].sort((a, b) =>
+          String(a).localeCompare(String(b))
+        );
+        const subjects = [...(data.subjects || [])].sort((a, b) =>
+          String(a).localeCompare(String(b))
+        );
+        setOptions({ grades, sections, subjects });
+        setGrade(grades[0] || "__CUSTOM__");
+        setSection(sections[0] || "__CUSTOM__");
+        setSubject(subjects[0] || "__CUSTOM__");
+      })
+      .catch(() => {
+        setGrade("__CUSTOM__");
+        setSection("__CUSTOM__");
+        setSubject("__CUSTOM__");
+      });
   }, []);
 
   async function handleSubmit(event) {
     event.preventDefault();
     setSubmitError("");
     setSubmitSuccess("");
-    setIsSubmitting(true);
 
+    const resolvedGrade = (grade === "__CUSTOM__" ? customGrade : grade).trim();
+    const resolvedSection = (
+      section === "__CUSTOM__" ? customSection : section
+    ).trim();
+    const resolvedSubject = (
+      subject === "__CUSTOM__" ? customSubject : subject
+    ).trim();
+
+    if (!resolvedGrade || !resolvedSection || !resolvedSubject) {
+      setSubmitError("Grade, section, and subject are required.");
+      return;
+    }
+
+    setIsSubmitting(true);
     try {
       await createClassRequest({
-        grade: grade.trim(),
-        section: section.trim(),
-        subject: subject.trim(),
+        grade: resolvedGrade,
+        section: resolvedSection,
+        subject: resolvedSubject,
         reason: reason.trim(),
       });
       setSubmitSuccess(
-        `Standing class request opened for ${grade.trim()} - ${section.trim()} (${subject.trim()}).`
+        `Standing class request opened for ${resolvedGrade} - ${resolvedSection} (${resolvedSubject}).`
       );
-      setSubject("");
+      setCustomGrade("");
+      setCustomSection("");
+      setCustomSubject("");
       setReason("");
       await loadMyClassRequests();
     } catch (err) {
@@ -115,48 +165,96 @@ export default function TeacherClassRequestPage() {
 
           <div className="inline-form-row">
             <div className="form-field">
-              <label className="form-label" htmlFor="cr-grade-input">
+              <label className="form-label" htmlFor="cr-grade-select">
                 Grade
               </label>
-              <input
-                id="cr-grade-input"
-                type="text"
+              <select
+                id="cr-grade-select"
                 className="form-input"
                 value={grade}
                 onChange={(e) => setGrade(e.target.value)}
-                placeholder="e.g., Grade 10"
                 required
-              />
+              >
+                {options.grades.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+                <option value="__CUSTOM__">Custom / Other...</option>
+              </select>
+              {grade === "__CUSTOM__" && (
+                <input
+                  type="text"
+                  className="form-input"
+                  value={customGrade}
+                  onChange={(e) => setCustomGrade(e.target.value)}
+                  placeholder="Enter grade (e.g., Grade 11)"
+                  aria-label="Custom grade"
+                  required
+                />
+              )}
             </div>
 
             <div className="form-field">
-              <label className="form-label" htmlFor="cr-section-input">
+              <label className="form-label" htmlFor="cr-section-select">
                 Section
               </label>
-              <input
-                id="cr-section-input"
-                type="text"
+              <select
+                id="cr-section-select"
                 className="form-input"
                 value={section}
                 onChange={(e) => setSection(e.target.value)}
-                placeholder="e.g., A"
                 required
-              />
+              >
+                {options.sections.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+                <option value="__CUSTOM__">Custom / Other...</option>
+              </select>
+              {section === "__CUSTOM__" && (
+                <input
+                  type="text"
+                  className="form-input"
+                  value={customSection}
+                  onChange={(e) => setCustomSection(e.target.value)}
+                  placeholder="Enter section (e.g., D)"
+                  aria-label="Custom section"
+                  required
+                />
+              )}
             </div>
 
             <div className="form-field">
-              <label className="form-label" htmlFor="cr-subject-input">
+              <label className="form-label" htmlFor="cr-subject-select">
                 Subject
               </label>
-              <input
-                id="cr-subject-input"
-                type="text"
+              <select
+                id="cr-subject-select"
                 className="form-input"
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
-                placeholder="e.g., Mathematics"
                 required
-              />
+              >
+                {options.subjects.map((sub) => (
+                  <option key={sub} value={sub}>
+                    {sub}
+                  </option>
+                ))}
+                <option value="__CUSTOM__">Custom / Other...</option>
+              </select>
+              {subject === "__CUSTOM__" && (
+                <input
+                  type="text"
+                  className="form-input"
+                  value={customSubject}
+                  onChange={(e) => setCustomSubject(e.target.value)}
+                  placeholder="Enter subject (e.g., Mathematics)"
+                  aria-label="Custom subject"
+                  required
+                />
+              )}
             </div>
           </div>
 

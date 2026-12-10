@@ -77,6 +77,8 @@ export default function AnalyticsPage() {
       "Metric,Value",
       `Coverage Rate,${kpis.coverage_rate}%`,
       `Assigned Slots,${kpis.assigned_count}`,
+      `Standard Subs,${kpis.standard_subs_count ?? 0}`,
+      `Class Request Subs,${kpis.class_request_subs_count ?? 0}`,
       `Total Slots,${kpis.total_slots}`,
       `Acknowledged Slots,${kpis.acknowledged_count}`,
       `Uncovered Slots,${kpis.uncovered_count}`,
@@ -84,7 +86,7 @@ export default function AnalyticsPage() {
       `Active Class Requests,${kpis.open_class_requests_count}`,
       "",
       "Teacher Workload & Fairness",
-      "Teacher Name,Email,Current Week Subs,Max Weekly Cap,Total Subs (Range),Acknowledged Subs",
+      "Teacher Name,Email,Current Week Std Subs,Max Weekly Cap,Standard Subs,Class Request Subs,Total Subs (Range),Acknowledged Subs",
     ];
 
     for (const t of workload) {
@@ -94,6 +96,8 @@ export default function AnalyticsPage() {
           t.email,
           t.weekly_subs,
           t.max_weekly_subs,
+          t.standard_subs ?? 0,
+          t.class_request_subs ?? 0,
           t.total_subs,
           t.acknowledged_subs,
         ]
@@ -229,6 +233,14 @@ export default function AnalyticsPage() {
             </div>
 
             <div className="kpi-card">
+              <div className="kpi-card-label">Standard vs. Class Req</div>
+              <div className="kpi-card-value">
+                {kpis.standard_subs_count ?? 0} /{" "}
+                {kpis.class_request_subs_count ?? 0}
+              </div>
+            </div>
+
+            <div className="kpi-card">
               <div className="kpi-card-label">Approved Leaves</div>
               <div className="kpi-card-value">
                 {kpis.approved_leaves_count}
@@ -291,7 +303,10 @@ export default function AnalyticsPage() {
                         This Week: {t.weekly_subs} / {t.max_weekly_subs}
                       </span>
                       <span className="badge badge-instructional">
-                        Total: {t.total_subs}
+                        Std: {t.standard_subs ?? 0}
+                      </span>
+                      <span className="badge badge-cep">
+                        Class Req: {t.class_request_subs ?? 0}
                       </span>
                       <span className="badge badge-approved">
                         Ack: {t.acknowledged_subs}

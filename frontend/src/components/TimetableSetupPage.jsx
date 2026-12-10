@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import {
   deleteHoliday,
+  deleteWorkingSaturday,
   getHolidays,
   getMasterTimetable,
   getTimetableOptions,
   getWeeklyTimetable,
+  getWorkingSaturdays,
+  importMasterTimetableText,
   saveHoliday,
+  saveWorkingSaturday,
   uploadMasterTimetable,
 } from "../api";
+import { getPeriodInfo } from "../constants/schedule";
 import WeeklyTimetableGrid from "./WeeklyTimetableGrid";
 
 function toLocalIsoDate(dateObj) {
@@ -70,6 +75,21 @@ export default function TimetableSetupPage() {
   const [holidayError, setHolidayError] = useState("");
   const [holidaySuccess, setHolidaySuccess] = useState("");
   const [isSavingHoliday, setIsSavingHoliday] = useState(false);
+
+  // Smart Paste (TSV/CSV) state
+  const [pasteText, setPasteText] = useState("");
+  const [isPasting, setIsPasting] = useState(false);
+
+  // Working Saturdays state
+  const [workingSaturdays, setWorkingSaturdays] = useState([]);
+  const [isLoadingSaturdays, setIsLoadingSaturdays] = useState(true);
+  const [satDate, setSatDate] = useState("");
+  const [satDayOfWeek, setSatDayOfWeek] = useState("1");
+  const [satMode, setSatMode] = useState("REGULAR");
+  const [satNote, setSatNote] = useState("");
+  const [satError, setSatError] = useState("");
+  const [satSuccess, setSatSuccess] = useState("");
+  const [isSavingSat, setIsSavingSat] = useState(false);
 
   // Interactive Master Timetable Grid state
   const [gridDate, setGridDate] = useState(getDefaultWeekdayDate);
@@ -158,9 +178,23 @@ export default function TimetableSetupPage() {
     }
   }
 
+  async function loadWorkingSaturdays() {
+    setIsLoadingSaturdays(true);
+    setSatError("");
+    try {
+      const data = await getWorkingSaturdays();
+      setWorkingSaturdays(data);
+    } catch (err) {
+      setSatError(err.message || "Failed to load working Saturdays.");
+    } finally {
+      setIsLoadingSaturdays(false);
+    }
+  }
+
   useEffect(() => {
     loadMasterTimetable();
     loadHolidays();
+    loadWorkingSaturdays();
     loadOptions();
   }, []);
 
@@ -416,7 +450,7 @@ export default function TimetableSetupPage() {
                 }}
               />
               <span className="muted-text">
-                Columns: teacher_email, day_of_week (1-5), period_number (1-6),
+                Columns: teacher_email, day_of_week (1-5), period_number (1-11),
                 grade, section, subject, is_instructional (1 or 0)
               </span>
             </div>
@@ -425,7 +459,7 @@ export default function TimetableSetupPage() {
               <button
                 type="submit"
                 className="btn btn-primary"
-                disabled={isUploading}
+                disabled={isUploading || isPasting}
               >
                 {isUploading ? "Importing..." : "Upload & Import CSV"}
               </button>
@@ -433,12 +467,68 @@ export default function TimetableSetupPage() {
                 type="button"
                 className="btn btn-secondary"
                 onClick={handleDownloadSample}
-                disabled={isUploading}
+                disabled={isUploading || isPasting}
               >
                 Download Sample CSV
               </button>
             </div>
           </form>
+
+          <div
+            style={{
+              marginTop: "1.25rem",
+              paddingTop: "1rem",
+              borderTop: "1px solid var(--border)",
+            }}
+          >
+            <div className="form-field">
+              <label className="form-label" htmlFor="timetable-paste-input">
+                Smart Paste (TSV / CSV from Excel)
+              </label>
+              <textarea
+                id="timetable-paste-input"
+                className="form-input"
+                rows={4}
+                value={pasteText}
+                onChange={(e) => {
+                  setPasteText(e.target.value);
+                  setUploadError("");
+                  setUploadSuccess("");
+                }}
+                placeholder="Paste tab-separated or comma-separated rows with header row..."
+              />
+            </div>
+            <div style={{ marginTop: "0.65rem" }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={isPasting || isUploading || !pasteText.trim()}
+                onClick={async () => {
+                  setUploadError("");
+                  setUploadSuccess("");
+                  setIsPasting(true);
+                  try {
+                    const res = await importMasterTimetableText(pasteText);
+                    setUploadSuccess(
+                      res.message || `Imported ${res.imported_count} slots.`
+                    );
+                    setPasteText("");
+                    await loadMasterTimetable();
+                    await loadOptions();
+                    await loadWeeklyGrid();
+                  } catch (err) {
+                    setUploadError(
+                      err.message || "Failed to import pasted timetable data."
+                    );
+                  } finally {
+                    setIsPasting(false);
+                  }
+                }}
+              >
+                {isPasting ? "Importing..." : "Import Pasted Data"}
+              </button>
+            </div>
+          </div>
         </section>
 
         {/* Holiday Manager */}
@@ -545,6 +635,205 @@ export default function TimetableSetupPage() {
         </section>
       </div>
 
+      {/* Working Saturdays Manager */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Working Saturdays Manager</h2>
+            <p className="card-subtitle">
+              Configure Working Saturdays as Regular (all faculty, P1–P11) or
+              Special CEP-Only (CEP faculty &amp; sections only, ends 03:10 PM).
+            </p>
+          </div>
+        </div>
+
+        <form
+          className="form-stack"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            setSatError("");
+            setSatSuccess("");
+            setIsSavingSat(true);
+            try {
+              await saveWorkingSaturday({
+                satDate,
+                dayOfWeek: satDayOfWeek,
+                mode: satMode,
+                note: satNote.trim(),
+              });
+              setSatSuccess(`Configured Working Saturday on ${satDate}.`);
+              setSatDate("");
+              setSatNote("");
+              await loadWorkingSaturdays();
+              await loadWeeklyGrid();
+            } catch (err) {
+              setSatError(err.message || "Failed to save Working Saturday.");
+            } finally {
+              setIsSavingSat(false);
+            }
+          }}
+        >
+          {satError && (
+            <div className="alert-error" role="alert">
+              {satError}
+            </div>
+          )}
+          {satSuccess && (
+            <div className="alert-success" role="status">
+              {satSuccess}
+            </div>
+          )}
+
+          <div className="inline-form-row">
+            <div className="form-field">
+              <label className="form-label" htmlFor="ws-date-input">
+                Saturday Date
+              </label>
+              <input
+                id="ws-date-input"
+                type="date"
+                className="form-input"
+                value={satDate}
+                onChange={(e) => setSatDate(e.target.value)}
+                required
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label" htmlFor="ws-dow-select">
+                Follows Weekday
+              </label>
+              <select
+                id="ws-dow-select"
+                className="form-input"
+                value={satDayOfWeek}
+                onChange={(e) => setSatDayOfWeek(e.target.value)}
+              >
+                <option value="1">Monday</option>
+                <option value="2">Tuesday</option>
+                <option value="3">Wednesday</option>
+                <option value="4">Thursday</option>
+                <option value="5">Friday</option>
+              </select>
+            </div>
+
+            <div className="form-field">
+              <label className="form-label" htmlFor="ws-mode-select">
+                Type
+              </label>
+              <select
+                id="ws-mode-select"
+                className="form-input"
+                value={satMode}
+                onChange={(e) => setSatMode(e.target.value)}
+              >
+                <option value="REGULAR">Regular Working Saturday</option>
+                <option value="CEP_ONLY">
+                  Special CEP-Only Saturday — CEP Faculty &amp; Sections Only,
+                  ends 3:10 PM
+                </option>
+              </select>
+            </div>
+
+            <div className="form-field">
+              <label className="form-label" htmlFor="ws-note-input">
+                Note (Optional)
+              </label>
+              <input
+                id="ws-note-input"
+                type="text"
+                className="form-input"
+                value={satNote}
+                onChange={(e) => setSatNote(e.target.value)}
+                placeholder="e.g., Extra CEP revision day"
+                maxLength={120}
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={isSavingSat}
+            >
+              {isSavingSat ? "Saving..." : "Add Working Saturday"}
+            </button>
+          </div>
+        </form>
+
+        <div style={{ marginTop: "1.25rem" }}>
+          {isLoadingSaturdays ? (
+            <p className="muted-text">Loading working Saturdays...</p>
+          ) : workingSaturdays.length === 0 ? (
+            <div className="empty-state">
+              No Working Saturdays configured yet.
+            </div>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Saturday Date</th>
+                    <th>Follows Weekday</th>
+                    <th>Mode</th>
+                    <th>Note</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {workingSaturdays.map((ws) => (
+                    <tr key={ws.id}>
+                      <td>
+                        <strong>{ws.sat_date}</strong>
+                      </td>
+                      <td>{DAY_NAMES[ws.day_of_week] || ws.day_of_week}</td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            ws.mode === "CEP_ONLY"
+                              ? "badge-cep"
+                              : "badge-instructional"
+                          }`}
+                        >
+                          {ws.mode === "CEP_ONLY"
+                            ? "CEP-Only (Ends 3:10 PM)"
+                            : "Regular"}
+                        </span>
+                      </td>
+                      <td>{ws.note || "—"}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-danger-outline"
+                          onClick={async () => {
+                            setSatError("");
+                            setSatSuccess("");
+                            try {
+                              await deleteWorkingSaturday(ws.id);
+                              setSatSuccess(
+                                `Removed Working Saturday ${ws.sat_date}.`
+                              );
+                              await loadWorkingSaturdays();
+                              await loadWeeklyGrid();
+                            } catch (err) {
+                              setSatError(
+                                err.message ||
+                                  "Failed to delete Working Saturday."
+                              );
+                            }
+                          }}
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </section>
+
       {/* Master Timetable Preview */}
       <section className="card">
         <div className="card-header">
@@ -582,33 +871,42 @@ export default function TimetableSetupPage() {
                 </tr>
               </thead>
               <tbody>
-                {slots.map((slot) => (
-                  <tr key={slot.id}>
-                    <td>{DAY_NAMES[slot.day_of_week] || slot.day_of_week}</td>
-                    <td>Period {slot.period_number}</td>
-                    <td>
-                      {slot.teacher_name}{" "}
-                      <span className="muted-text">({slot.teacher_email})</span>
-                    </td>
-                    <td>
-                      {slot.grade} - {slot.section}
-                    </td>
-                    <td>{slot.subject}</td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          slot.is_instructional
-                            ? "badge-instructional"
-                            : "badge-non-instructional"
-                        }`}
-                      >
-                        {slot.is_instructional
-                          ? "Instructional"
-                          : "Non-Instructional"}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                {slots.map((slot) => {
+                  const pInfo = getPeriodInfo(slot.period_number);
+                  return (
+                    <tr key={slot.id}>
+                      <td>{DAY_NAMES[slot.day_of_week] || slot.day_of_week}</td>
+                      <td>
+                        <strong>Period {slot.period_number}</strong>{" "}
+                        {(pInfo.isCep || slot.is_cep === 1) && (
+                          <span className="badge badge-cep">CEP</span>
+                        )}
+                        <span className="period-time-sub">{pInfo.time}</span>
+                      </td>
+                      <td>
+                        {slot.teacher_name}{" "}
+                        <span className="muted-text">({slot.teacher_email})</span>
+                      </td>
+                      <td>
+                        {slot.grade} - {slot.section}
+                      </td>
+                      <td>{slot.subject}</td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            slot.is_instructional
+                              ? "badge-instructional"
+                              : "badge-non-instructional"
+                          }`}
+                        >
+                          {slot.is_instructional
+                            ? "Instructional"
+                            : "Non-Instructional"}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

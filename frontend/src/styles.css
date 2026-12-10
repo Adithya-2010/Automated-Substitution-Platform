@@ -928,7 +928,7 @@ body {
 
 .matrix-table {
   width: 100%;
-  min-width: 900px;
+  min-width: 1280px;
   border-collapse: collapse;
   table-layout: fixed;
 }
@@ -1240,4 +1240,17 @@ body {
 
 .progress-fill-cap {
   background-color: var(--danger);
+}
+
+.badge-cep {
+  background-color: #e0e7ff;
+  color: #3730a3;
+}
+
+.period-time-sub {
+  display: block;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-top: 0.1rem;
 }

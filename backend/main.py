@@ -15,18 +15,42 @@ from auth import create_access_token, make_auth_dependencies, verify_password
 # Resolve SQLite database path relative to this file (backend/substitutions.db)
 DB_PATH = Path(__file__).resolve().parent / "substitutions.db"
 
+PERIOD_SCHEDULE = [
+    {"period_number": 1, "label": "P1", "time": "08:30 - 09:10", "is_cep": False},
+    {"period_number": 2, "label": "P2", "time": "09:10 - 09:50", "is_cep": False},
+    {"period_number": 3, "label": "P3", "time": "09:50 - 10:30", "is_cep": False},
+    {"period_number": 4, "label": "P4", "time": "10:40 - 11:20", "is_cep": False},
+    {"period_number": 5, "label": "P5", "time": "11:20 - 12:00", "is_cep": False},
+    {"period_number": 6, "label": "P6", "time": "12:00 - 12:40", "is_cep": False},
+    {"period_number": 7, "label": "P7", "time": "12:40 - 01:20", "is_cep": False},
+    {"period_number": 8, "label": "P8", "time": "01:50 - 02:30", "is_cep": False},
+    {"period_number": 9, "label": "P9", "time": "02:30 - 03:10", "is_cep": False},
+    {"period_number": 10, "label": "P10", "time": "03:20 - 04:00", "is_cep": True},
+    {"period_number": 11, "label": "P11", "time": "04:00 - 04:40", "is_cep": True},
+]
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     email TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     full_name TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('TEACHER', 'ADMIN'))
+    role TEXT NOT NULL CHECK (role IN ('TEACHER', 'ADMIN')),
+    is_cep_qualified INTEGER NOT NULL DEFAULT 0,
+    department TEXT
 );
 
 CREATE TABLE IF NOT EXISTS holidays (
     holiday_date TEXT PRIMARY KEY,
     label TEXT
+);
+
+CREATE TABLE IF NOT EXISTS working_saturdays (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sat_date TEXT UNIQUE NOT NULL,
+    day_of_week INTEGER NOT NULL CHECK (day_of_week BETWEEN 1 AND 5),
+    mode TEXT NOT NULL DEFAULT 'REGULAR' CHECK (mode IN ('REGULAR', 'CEP_ONLY')),
+    note TEXT
 );
 
 CREATE TABLE IF NOT EXISTS master_timetable_slots (
@@ -38,6 +62,7 @@ CREATE TABLE IF NOT EXISTS master_timetable_slots (
     section TEXT NOT NULL,
     subject TEXT NOT NULL,
     is_instructional INTEGER NOT NULL DEFAULT 1,
+    is_cep INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (teacher_id) REFERENCES users(id),
     UNIQUE (teacher_id, day_of_week, period_number),
     UNIQUE (grade, section, day_of_week, period_number)
@@ -149,6 +174,7 @@ CREATE TABLE IF NOT EXISTS substitutions (
     score INTEGER,
     score_breakdown TEXT,
     is_manual_override INTEGER NOT NULL DEFAULT 0,
+    is_class_request INTEGER NOT NULL DEFAULT 0,
     is_published INTEGER NOT NULL DEFAULT 0,
     published_at TEXT,
     acknowledged_at TEXT,
@@ -258,6 +284,21 @@ class SubstitutionAssignRequest(BaseModel):
     reason: str | None = None
 
 
+class TimetablePasteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    raw_text: str
+
+
+class WorkingSaturdayCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sat_date: str
+    day_of_week: int
+    mode: Literal["REGULAR", "CEP_ONLY"] = "REGULAR"
+    note: str | None = None
+
+
 def init_db() -> None:
     """Create all database tables if they do not already exist."""
     conn = get_db_connection()
@@ -320,8 +361,12 @@ def init_db() -> None:
             )
 
         for alter_stmt in (
+            "ALTER TABLE users ADD COLUMN is_cep_qualified INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE users ADD COLUMN department TEXT;",
+            "ALTER TABLE master_timetable_slots ADD COLUMN is_cep INTEGER NOT NULL DEFAULT 0;",
             "ALTER TABLE leave_requests ADD COLUMN is_unplanned INTEGER NOT NULL DEFAULT 0;",
             "ALTER TABLE leave_requests ADD COLUMN admin_acknowledged_at TEXT;",
+            "ALTER TABLE substitutions ADD COLUMN is_class_request INTEGER NOT NULL DEFAULT 0;",
             "ALTER TABLE substitutions ADD COLUMN is_published INTEGER DEFAULT 0;",
             "ALTER TABLE substitutions ADD COLUMN published_at TEXT;",
         ):
@@ -431,27 +476,98 @@ def _parse_iso_date(value: str) -> dt_date:
         ) from exc
 
 
-@app.post("/api/timetable/import")
-async def import_master_timetable(
-    file: UploadFile = File(...),
-    current_user: dict = Depends(require_admin),
-    db: sqlite3.Connection = Depends(get_db),
-):
-    """Validate and atomically replace master_timetable_slots from a CSV upload."""
-    raw_bytes = await file.read()
-    try:
-        text = raw_bytes.decode("utf-8-sig")
-    except UnicodeDecodeError as exc:
+def _is_cep_section(grade: str, section: str) -> bool:
+    g = grade.strip().lower()
+    s = section.strip().upper()
+    return g in ("grade 11", "11", "grade 12", "12") and s in ("D", "E", "F")
+
+
+def _compute_is_cep(
+    period_number: int, grade: str, section: str, is_cep_flag: int | None = None
+) -> int:
+    if is_cep_flag == 1 or period_number >= 10 or _is_cep_section(grade, section):
+        return 1
+    return 0
+
+
+def _resolve_date_context(db: sqlite3.Connection, target_date: dt_date) -> dict:
+    """Resolve a calendar date into working status, effective day_of_week (1..5), and Saturday mode."""
+    date_str = target_date.isoformat()
+    iso_dow = target_date.isoweekday()  # 1=Mon..5=Fri, 6=Sat, 7=Sun
+
+    holiday = db.execute(
+        "SELECT holiday_date, label FROM holidays WHERE holiday_date = ?;",
+        (date_str,),
+    ).fetchone()
+    if holiday is not None:
+        return {
+            "date": date_str,
+            "is_working_day": False,
+            "is_holiday": True,
+            "reason": holiday["label"] or "Declared Holiday",
+            "effective_dow": None,
+            "sat_mode": None,
+        }
+
+    if iso_dow == 7:
+        return {
+            "date": date_str,
+            "is_working_day": False,
+            "is_holiday": True,
+            "reason": "Weekend (Sunday)",
+            "effective_dow": None,
+            "sat_mode": None,
+        }
+
+    if iso_dow == 6:
+        ws = db.execute(
+            "SELECT id, sat_date, day_of_week, mode, note FROM working_saturdays WHERE sat_date = ?;",
+            (date_str,),
+        ).fetchone()
+        if ws is None:
+            return {
+                "date": date_str,
+                "is_working_day": False,
+                "is_holiday": True,
+                "reason": "Non-working Saturday",
+                "effective_dow": None,
+                "sat_mode": None,
+            }
+        return {
+            "date": date_str,
+            "is_working_day": True,
+            "is_holiday": False,
+            "reason": ws["note"],
+            "effective_dow": ws["day_of_week"],
+            "sat_mode": ws["mode"],
+        }
+
+    return {
+        "date": date_str,
+        "is_working_day": True,
+        "is_holiday": False,
+        "reason": None,
+        "effective_dow": iso_dow,
+        "sat_mode": None,
+    }
+
+
+def _import_timetable_from_text(text: str, db: sqlite3.Connection) -> dict:
+    """Parse CSV or TSV timetable text, validate all rows, and atomically replace master_timetable_slots."""
+    stripped = text.strip()
+    if not stripped:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="CSV file must be UTF-8 encoded.",
-        ) from exc
+            detail="Timetable data is empty.",
+        )
 
-    reader = csv.DictReader(io.StringIO(text))
+    first_line = stripped.splitlines()[0]
+    delimiter = "\t" if "\t" in first_line else ","
+    reader = csv.DictReader(io.StringIO(stripped), delimiter=delimiter)
     if not reader.fieldnames:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="CSV file is empty or missing a header row.",
+            detail="Timetable data is missing a header row.",
         )
 
     normalized_headers = [h.strip() for h in reader.fieldnames if h is not None]
@@ -460,7 +576,7 @@ async def import_master_timetable(
     if missing_cols:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Missing required CSV columns: {', '.join(missing_cols)}",
+            detail=f"Missing required columns: {', '.join(missing_cols)}",
         )
 
     user_rows = db.execute("SELECT id, email, role FROM users;").fetchall()
@@ -471,7 +587,7 @@ async def import_master_timetable(
     }
 
     errors: list[str] = []
-    validated_slots: list[tuple[int, int, int, str, str, str, int]] = []
+    validated_slots: list[tuple[int, int, int, str, str, str, int, int]] = []
     seen_teacher_slots: set[tuple[int, int, int]] = set()
     seen_class_slots: set[tuple[str, str, int, int]] = set()
 
@@ -483,6 +599,7 @@ async def import_master_timetable(
         day_raw = (row.get("day_of_week") or "").strip()
         period_raw = (row.get("period_number") or "").strip()
         instr_raw = (row.get("is_instructional") or "").strip()
+        cep_raw = (row.get("is_cep") or "").strip()
 
         row_errors: list[str] = []
 
@@ -503,10 +620,10 @@ async def import_master_timetable(
         period_number = None
         try:
             period_number = int(period_raw)
-            if not (1 <= period_number <= 6):
-                row_errors.append(f"period_number '{period_raw}' must be between 1 and 6")
+            if not (1 <= period_number <= 11):
+                row_errors.append(f"period_number '{period_raw}' must be between 1 and 11")
         except ValueError:
-            row_errors.append(f"period_number '{period_raw}' must be an integer (1-6)")
+            row_errors.append(f"period_number '{period_raw}' must be an integer (1-11)")
 
         if not grade:
             row_errors.append("grade is required")
@@ -522,6 +639,15 @@ async def import_master_timetable(
                 row_errors.append(f"is_instructional '{instr_raw}' must be 0 or 1")
         except ValueError:
             row_errors.append(f"is_instructional '{instr_raw}' must be 0 or 1")
+
+        cep_flag: int | None = None
+        if cep_raw != "":
+            try:
+                cep_flag = int(cep_raw)
+                if cep_flag not in (0, 1):
+                    row_errors.append(f"is_cep '{cep_raw}' must be 0 or 1")
+            except ValueError:
+                row_errors.append(f"is_cep '{cep_raw}' must be 0 or 1")
 
         if row_errors:
             errors.append(f"Row {row_num}: {'; '.join(row_errors)}")
@@ -543,6 +669,7 @@ async def import_master_timetable(
 
         seen_teacher_slots.add(teacher_key)
         seen_class_slots.add(class_key)
+        is_cep = _compute_is_cep(period_number, grade, section, cep_flag)
         validated_slots.append(
             (
                 teacher_id,
@@ -552,6 +679,7 @@ async def import_master_timetable(
                 section,
                 subject,
                 is_instructional,
+                is_cep,
             )
         )
 
@@ -564,7 +692,7 @@ async def import_master_timetable(
     if not validated_slots:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="CSV file contains no timetable rows to import.",
+            detail="Timetable data contains no rows to import.",
         )
 
     try:
@@ -579,9 +707,10 @@ async def import_master_timetable(
                 grade,
                 section,
                 subject,
-                is_instructional
+                is_instructional,
+                is_cep
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?);
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
             """,
             validated_slots,
         )
@@ -597,6 +726,35 @@ async def import_master_timetable(
         "imported_count": len(validated_slots),
         "message": f"Successfully imported {len(validated_slots)} timetable slots.",
     }
+
+
+@app.post("/api/timetable/import")
+async def import_master_timetable(
+    file: UploadFile = File(...),
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Validate and atomically replace master_timetable_slots from a CSV/TSV upload."""
+    raw_bytes = await file.read()
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="CSV file must be UTF-8 encoded.",
+        ) from exc
+
+    return _import_timetable_from_text(text, db)
+
+
+@app.post("/api/timetable/import-paste")
+def import_master_timetable_paste(
+    payload: TimetablePasteRequest,
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Validate and atomically replace master_timetable_slots from pasted CSV/TSV text."""
+    return _import_timetable_from_text(payload.raw_text, db)
 
 
 @app.get("/api/timetable/master")
@@ -617,7 +775,8 @@ def get_master_timetable(
             m.grade,
             m.section,
             m.subject,
-            m.is_instructional
+            m.is_instructional,
+            m.is_cep
         FROM master_timetable_slots m
         JOIN users u ON u.id = m.teacher_id
         ORDER BY m.day_of_week, m.period_number, m.grade, m.section;
@@ -699,38 +858,126 @@ def delete_holiday(
     return {"status": "deleted", "holiday_date": date_str}
 
 
+@app.get("/api/working-saturdays")
+def list_working_saturdays(
+    current_user: dict = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return all configured Working Saturdays ordered by date."""
+    rows = db.execute(
+        "SELECT id, sat_date, day_of_week, mode, note FROM working_saturdays ORDER BY sat_date ASC;"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/working-saturdays", status_code=status.HTTP_201_CREATED)
+def upsert_working_saturday(
+    payload: WorkingSaturdayCreate,
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Configure a Working Saturday (REGULAR or CEP_ONLY) following a weekday timetable."""
+    parsed_date = _parse_iso_date(payload.sat_date)
+    if parsed_date.isoweekday() != 6:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="sat_date must be a Saturday.",
+        )
+    if not (1 <= payload.day_of_week <= 5):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="day_of_week must be between 1 (Monday) and 5 (Friday).",
+        )
+
+    date_str = parsed_date.isoformat()
+    holiday = db.execute(
+        "SELECT label FROM holidays WHERE holiday_date = ?;",
+        (date_str,),
+    ).fetchone()
+    if holiday is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Cannot mark {date_str} as a Working Saturday because it is declared a Holiday ({holiday['label'] or 'Holiday'}).",
+        )
+
+    cleaned_note = (payload.note or "").strip() or None
+    db.execute(
+        """
+        INSERT INTO working_saturdays (sat_date, day_of_week, mode, note)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(sat_date) DO UPDATE SET
+            day_of_week = excluded.day_of_week,
+            mode = excluded.mode,
+            note = excluded.note;
+        """,
+        (date_str, payload.day_of_week, payload.mode, cleaned_note),
+    )
+    db.commit()
+
+    row = db.execute(
+        "SELECT id, sat_date, day_of_week, mode, note FROM working_saturdays WHERE sat_date = ?;",
+        (date_str,),
+    ).fetchone()
+    return dict(row)
+
+
+@app.delete("/api/working-saturdays/{ws_id}")
+def delete_working_saturday(
+    ws_id: int,
+    current_user: dict = Depends(require_admin),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Remove a configured Working Saturday."""
+    cursor = db.execute("DELETE FROM working_saturdays WHERE id = ?;", (ws_id,))
+    db.commit()
+    if cursor.rowcount == 0:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Record not found",
+        )
+    return {"status": "deleted", "id": ws_id}
+
+
 @app.get("/api/timetable/daily")
 def get_daily_timetable(
     date: str | None = Query(default=None),
     current_user: dict = Depends(get_current_user),
     db: sqlite3.Connection = Depends(get_db),
 ):
-    """Return the daily timetable for the given date (or today), checking weekends & holidays."""
+    """Return the daily timetable for the given date (or today), resolving holidays & working Saturdays."""
     target_date = _parse_iso_date(date) if date else dt_date.today()
-    date_str = target_date.isoformat()
-    weekday = target_date.isoweekday()  # 1=Mon .. 7=Sun
+    ctx = _resolve_date_context(db, target_date)
+    date_str = ctx["date"]
 
-    if weekday >= 6:
+    if not ctx["is_working_day"]:
         return {
             "date": date_str,
             "is_holiday": True,
-            "reason": f"Weekend ({target_date.strftime('%A')})",
+            "sat_mode": None,
+            "reason": ctx["reason"],
             "slots": [],
         }
 
-    holiday = db.execute(
-        "SELECT holiday_date, label FROM holidays WHERE holiday_date = ?;",
-        (date_str,),
-    ).fetchone()
-    if holiday is not None:
-        return {
-            "date": date_str,
-            "is_holiday": True,
-            "reason": holiday["label"] or "Declared Holiday",
-            "slots": [],
-        }
+    weekday = ctx["effective_dow"]
+    sat_mode = ctx["sat_mode"]
 
     if current_user["role"] == "TEACHER":
+        user_row = db.execute(
+            "SELECT is_cep_qualified FROM users WHERE id = ?;",
+            (current_user["id"],),
+        ).fetchone()
+        is_cep_qualified = bool(user_row and user_row["is_cep_qualified"] == 1)
+
+        if sat_mode == "CEP_ONLY" and not is_cep_qualified:
+            return {
+                "date": date_str,
+                "day_of_week": weekday,
+                "is_holiday": True,
+                "sat_mode": sat_mode,
+                "reason": "Non-CEP Faculty Off (CEP-Only Saturday)",
+                "slots": [],
+            }
+
         rows = db.execute(
             """
             SELECT
@@ -743,7 +990,8 @@ def get_daily_timetable(
                 m.grade,
                 m.section,
                 m.subject,
-                m.is_instructional
+                m.is_instructional,
+                m.is_cep
             FROM master_timetable_slots m
             JOIN users u ON u.id = m.teacher_id
             WHERE m.day_of_week = ? AND m.teacher_id = ?
@@ -780,6 +1028,12 @@ def get_daily_timetable(
 
         slots: list[dict] = []
         for row in rows:
+            if sat_mode == "CEP_ONLY":
+                if row["period_number"] > 9 or _compute_is_cep(
+                    row["period_number"], row["grade"], row["section"], row["is_cep"]
+                ) != 1:
+                    continue
+
             item = dict(row)
             item["is_substitution"] = False
             item["absent_teacher_name"] = None
@@ -804,6 +1058,8 @@ def get_daily_timetable(
                 and sub["status"] in ("ASSIGNED", "ACKNOWLEDGED")
                 and sub["is_published"] == 1
             ):
+                if sat_mode == "CEP_ONLY" and sub["period_number"] > 9:
+                    continue
                 slots.append(
                     {
                         "id": f"sub-{sub['id']}",
@@ -815,6 +1071,9 @@ def get_daily_timetable(
                         "section": sub["section"],
                         "subject": sub["subject"],
                         "is_instructional": 1,
+                        "is_cep": _compute_is_cep(
+                            sub["period_number"], sub["grade"], sub["section"]
+                        ),
                         "status": "SUBSTITUTION",
                         "is_substitution": True,
                         "absent_teacher_name": sub["absent_teacher_name"],
@@ -829,7 +1088,8 @@ def get_daily_timetable(
             "date": date_str,
             "day_of_week": weekday,
             "is_holiday": False,
-            "reason": None,
+            "sat_mode": sat_mode,
+            "reason": ctx["reason"],
             "slots": slots,
         }
     else:
@@ -845,7 +1105,8 @@ def get_daily_timetable(
                 m.grade,
                 m.section,
                 m.subject,
-                m.is_instructional
+                m.is_instructional,
+                m.is_cep
             FROM master_timetable_slots m
             JOIN users u ON u.id = m.teacher_id
             WHERE m.day_of_week = ?
@@ -854,12 +1115,22 @@ def get_daily_timetable(
             (weekday,),
         ).fetchall()
 
+        filtered = []
+        for row in rows:
+            if sat_mode == "CEP_ONLY":
+                if row["period_number"] > 9 or _compute_is_cep(
+                    row["period_number"], row["grade"], row["section"], row["is_cep"]
+                ) != 1:
+                    continue
+            filtered.append(dict(row))
+
         return {
             "date": date_str,
             "day_of_week": weekday,
             "is_holiday": False,
-            "reason": None,
-            "slots": [dict(row) for row in rows],
+            "sat_mode": sat_mode,
+            "reason": ctx["reason"],
+            "slots": filtered,
         }
 
 
@@ -950,15 +1221,47 @@ def get_weekly_timetable(
         3: "Wednesday",
         4: "Thursday",
         5: "Friday",
+        6: "Saturday",
     }
 
+    saturday_date = monday + timedelta(days=5)
+    saturday_ws = db.execute(
+        "SELECT sat_date, day_of_week, mode, note FROM working_saturdays WHERE sat_date = ?;",
+        (saturday_date.isoformat(),),
+    ).fetchone()
+    num_days = 6 if saturday_ws is not None else 5
+
+    scoped_teacher_cep = False
+    if filter_mode == "teacher" and scoped_teacher_id is not None:
+        t_row = db.execute(
+            "SELECT is_cep_qualified FROM users WHERE id = ?;",
+            (scoped_teacher_id,),
+        ).fetchone()
+        scoped_teacher_cep = bool(t_row and t_row["is_cep_qualified"] == 1)
+
     days: list[dict] = []
-    for offset in range(5):
+    for offset in range(num_days):
         day_date = monday + timedelta(days=offset)
         day_str = day_date.isoformat()
-        dow = offset + 1
-        is_holiday = day_str in holiday_map
-        holiday_name = holiday_map.get(day_str)
+        ctx = _resolve_date_context(db, day_date)
+        is_holiday = not ctx["is_working_day"]
+        holiday_name = ctx["reason"] if is_holiday else None
+        dow = ctx["effective_dow"] or (offset + 1)
+        sat_mode = ctx["sat_mode"]
+
+        if sat_mode == "CEP_ONLY" and filter_mode == "teacher" and not scoped_teacher_cep:
+            days.append(
+                {
+                    "date": day_str,
+                    "day_of_week": offset + 1,
+                    "day_name": day_names[offset + 1],
+                    "is_holiday": True,
+                    "holiday_name": "Non-CEP Faculty Off (CEP-Only Sat)",
+                    "sat_mode": sat_mode,
+                    "slots": [],
+                }
+            )
+            continue
 
         # Approved or auto-active leaves on this date: teacher_id -> set of covered periods
         leave_periods_by_teacher: dict[int, set[int]] = {}
@@ -1002,7 +1305,8 @@ def get_weekly_timetable(
                 m.grade,
                 m.section,
                 m.subject,
-                m.is_instructional
+                m.is_instructional,
+                m.is_cep
             FROM master_timetable_slots m
             JOIN users u ON u.id = m.teacher_id
             WHERE m.day_of_week = ?
@@ -1023,6 +1327,12 @@ def get_weekly_timetable(
 
         day_slots: list[dict] = []
         for row in regular_rows:
+            if sat_mode == "CEP_ONLY":
+                if row["period_number"] > 9 or _compute_is_cep(
+                    row["period_number"], row["grade"], row["section"], row["is_cep"]
+                ) != 1:
+                    continue
+
             on_leave = (
                 row["period_number"]
                 in leave_periods_by_teacher.get(row["teacher_id"], set())
@@ -1043,6 +1353,7 @@ def get_weekly_timetable(
                     "section": row["section"],
                     "subject": row["subject"],
                     "is_instructional": row["is_instructional"],
+                    "is_cep": row["is_cep"],
                     "teacher_id": row["teacher_id"],
                     "teacher_name": row["teacher_name"],
                     "status": slot_status,
@@ -1064,6 +1375,8 @@ def get_weekly_timetable(
                     and sub["status"] in ("ASSIGNED", "ACKNOWLEDGED")
                     and (current_user["role"] == "ADMIN" or sub["is_published"] == 1)
                 ):
+                    if sat_mode == "CEP_ONLY" and sub["period_number"] > 9:
+                        continue
                     day_slots.append(
                         {
                             "id": f"sub-{sub['id']}",
@@ -1072,6 +1385,9 @@ def get_weekly_timetable(
                             "section": sub["section"],
                             "subject": sub["subject"],
                             "is_instructional": 1,
+                            "is_cep": _compute_is_cep(
+                                sub["period_number"], sub["grade"], sub["section"]
+                            ),
                             "teacher_id": sub["substitute_teacher_id"],
                             "teacher_name": sub["substitute_teacher_name"],
                             "status": "SUBSTITUTION",
@@ -1087,10 +1403,11 @@ def get_weekly_timetable(
         days.append(
             {
                 "date": day_str,
-                "day_of_week": dow,
-                "day_name": day_names[dow],
+                "day_of_week": offset + 1,
+                "day_name": day_names[offset + 1],
                 "is_holiday": is_holiday,
                 "holiday_name": holiday_name,
+                "sat_mode": sat_mode,
                 "slots": day_slots,
             }
         )
@@ -1108,6 +1425,28 @@ def _serialize_leave_row(row: sqlite3.Row) -> dict:
     return data
 
 
+def _validate_leave_working_day(
+    db: sqlite3.Connection, target_date: dt_date, teacher_id: int
+) -> str:
+    ctx = _resolve_date_context(db, target_date)
+    if not ctx["is_working_day"]:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=ctx["reason"] or "Cannot submit leave on a non-working day.",
+        )
+    if ctx["sat_mode"] == "CEP_ONLY":
+        u_row = db.execute(
+            "SELECT is_cep_qualified FROM users WHERE id = ?;",
+            (teacher_id,),
+        ).fetchone()
+        if not u_row or u_row["is_cep_qualified"] != 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Non-CEP faculty are not scheduled on CEP-Only Saturdays",
+            )
+    return ctx["date"]
+
+
 @app.post("/api/leaves", status_code=status.HTTP_201_CREATED)
 def create_leave_request(
     payload: LeaveCreate,
@@ -1123,23 +1462,7 @@ def create_leave_request(
             detail="Invalid leave_date format. Expected YYYY-MM-DD.",
         ) from exc
 
-    date_str = target_date.isoformat()
-    if target_date.isoweekday() >= 6:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Cannot request leave on a weekend ({target_date.strftime('%A')}).",
-        )
-
-    holiday = db.execute(
-        "SELECT holiday_date, label FROM holidays WHERE holiday_date = ?;",
-        (date_str,),
-    ).fetchone()
-    if holiday is not None:
-        label = holiday["label"] or "Declared Holiday"
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Cannot request leave on a declared holiday ({label}).",
-        )
+    date_str = _validate_leave_working_day(db, target_date, current_user["id"])
 
     existing = db.execute(
         """
@@ -1225,23 +1548,7 @@ def create_unplanned_leave(
             detail="Invalid leave_date format. Expected YYYY-MM-DD.",
         ) from exc
 
-    date_str = target_date.isoformat()
-    if target_date.isoweekday() >= 6:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Cannot submit leave on a weekend ({target_date.strftime('%A')}).",
-        )
-
-    holiday = db.execute(
-        "SELECT holiday_date, label FROM holidays WHERE holiday_date = ?;",
-        (date_str,),
-    ).fetchone()
-    if holiday is not None:
-        label = holiday["label"] or "Declared Holiday"
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Cannot submit leave on a declared holiday ({label}).",
-        )
+    date_str = _validate_leave_working_day(db, target_date, current_user["id"])
 
     existing = db.execute(
         """
@@ -1832,10 +2139,10 @@ def _would_exceed_consecutive(
 
 def _allowed_periods_for_leave_type(leave_type: str) -> set[int]:
     if leave_type == "HALF_DAY_MORNING":
-        return {1, 2, 3}
+        return {1, 2, 3, 4, 5}
     if leave_type == "HALF_DAY_AFTERNOON":
-        return {4, 5, 6}
-    return {1, 2, 3, 4, 5, 6}
+        return {6, 7, 8, 9, 10, 11}
+    return set(range(1, 12))
 
 
 def _evaluate_candidates_for_slot(
@@ -1848,26 +2155,36 @@ def _evaluate_candidates_for_slot(
     section: str,
     settings: dict,
     exclude_sub_id: int | None = None,
+    sat_mode: str | None = None,
+    is_cep_slot: bool = False,
+    subject: str = "",
+    include_over_cap: bool = False,
 ) -> list[dict]:
     """Return ranked eligible substitute candidates for a single slot."""
     target_date = dt_date.fromisoformat(sub_date)
     week_start, week_end = _get_week_bounds(target_date)
 
     teachers = db.execute(
-        "SELECT id, full_name, email FROM users WHERE role = 'TEACHER' ORDER BY id ASC;"
+        """
+        SELECT id, full_name, email, COALESCE(is_cep_qualified, 0) AS is_cep_qualified
+        FROM users
+        WHERE role = 'TEACHER'
+        ORDER BY id ASC;
+        """
     ).fetchall()
 
-    approved_leave_teachers = {
-        row["teacher_id"]
-        for row in db.execute(
-            """
-            SELECT DISTINCT teacher_id
-            FROM leave_requests
-            WHERE start_date = ? AND status IN ('APPROVED', 'AUTO_ACTIVE');
-            """,
-            (sub_date,),
-        ).fetchall()
-    }
+    leave_periods_by_teacher: dict[int, set[int]] = {}
+    for row in db.execute(
+        """
+        SELECT teacher_id, leave_type
+        FROM leave_requests
+        WHERE start_date = ? AND status IN ('APPROVED', 'AUTO_ACTIVE');
+        """,
+        (sub_date,),
+    ).fetchall():
+        leave_periods_by_teacher.setdefault(row["teacher_id"], set()).update(
+            _allowed_periods_for_leave_type(row["leave_type"])
+        )
 
     teacher_regular_periods: dict[int, set[int]] = {}
     teacher_classes: dict[int, set[tuple[str, str]]] = {}
@@ -1887,14 +2204,30 @@ def _evaluate_candidates_for_slot(
         teacher_classes.setdefault(t_id, set()).add((g_norm, s_norm))
         teacher_grades.setdefault(t_id, set()).add(g_norm)
 
-    teacher_open_requests: dict[int, set[tuple[str, str]]] = {}
+    target_class = (grade.strip().lower(), section.strip().lower())
+    target_grade = grade.strip().lower()
+    target_subject = subject.strip().lower()
+
+    # Map teacher_id -> earliest created_at for matching OPEN class request
+    teacher_open_req_at: dict[int, str] = {}
     for row in db.execute(
-        "SELECT teacher_id, grade, section FROM class_requests WHERE status = 'OPEN';"
+        """
+        SELECT teacher_id, grade, section, subject, created_at
+        FROM class_requests
+        WHERE status = 'OPEN'
+        ORDER BY created_at ASC, id ASC;
+        """
     ).fetchall():
+        r_grade = row["grade"].strip().lower()
+        r_section = row["section"].strip().lower()
+        r_subject = (row["subject"] or "").strip().lower()
+        if (r_grade, r_section) != target_class:
+            continue
+        if target_subject and r_subject and r_subject != target_subject:
+            continue
         t_id = row["teacher_id"]
-        teacher_open_requests.setdefault(t_id, set()).add(
-            (row["grade"].strip().lower(), row["section"].strip().lower())
-        )
+        if t_id not in teacher_open_req_at:
+            teacher_open_req_at[t_id] = row["created_at"]
 
     teacher_sub_periods_today: dict[int, set[int]] = {}
     today_subs_query = """
@@ -1919,6 +2252,7 @@ def _evaluate_candidates_for_slot(
         SELECT substitute_teacher_id, COUNT(*) AS cnt
         FROM substitutions
         WHERE status IN ('ASSIGNED', 'ACKNOWLEDGED')
+          AND COALESCE(is_class_request, 0) = 0
           AND substitute_teacher_id IS NOT NULL
           AND sub_date BETWEEN ? AND ?
     """
@@ -1931,15 +2265,16 @@ def _evaluate_candidates_for_slot(
     for row in db.execute(weekly_query, weekly_params).fetchall():
         weekly_counts[row["substitute_teacher_id"]] = row["cnt"]
 
-    target_class = (grade.strip().lower(), section.strip().lower())
-    target_grade = grade.strip().lower()
-
     candidates: list[dict] = []
     for t in teachers:
         t_id = t["id"]
+        is_cep_qual = t["is_cep_qualified"] == 1
+
+        if sat_mode == "CEP_ONLY" and not is_cep_qual:
+            continue
         if t_id == absent_teacher_id:
             continue
-        if t_id in approved_leave_teachers:
+        if period_number in leave_periods_by_teacher.get(t_id, set()):
             continue
 
         regular_today = teacher_regular_periods.get(t_id, set())
@@ -1948,13 +2283,15 @@ def _evaluate_candidates_for_slot(
             continue
 
         weekly_count = weekly_counts.get(t_id, 0)
-        if weekly_count >= settings["max_weekly_subs"]:
-            continue
+        over_weekly = weekly_count >= settings["max_weekly_subs"]
 
         busy_today = regular_today | subs_today
-        if _would_exceed_consecutive(
+        over_consecutive = _would_exceed_consecutive(
             busy_today, period_number, settings["max_consecutive_periods"]
-        ):
+        )
+        is_over_cap = over_weekly or over_consecutive
+
+        if not include_over_cap and is_over_cap:
             continue
 
         score = 0
@@ -1967,7 +2304,9 @@ def _evaluate_candidates_for_slot(
             score += settings["w_same_grade"]
             tags.append(f"Same Grade (+{settings['w_same_grade']})")
 
-        if target_class in teacher_open_requests.get(t_id, set()):
+        open_req_at = teacher_open_req_at.get(t_id)
+        has_class_request = open_req_at is not None
+        if has_class_request:
             score += 150
             tags.append("Open Class Request (+150)")
 
@@ -1975,6 +2314,21 @@ def _evaluate_candidates_for_slot(
         score -= penalty
         if penalty > 0:
             tags.append(f"Weekly Load (-{penalty})")
+
+        if is_cep_slot or sat_mode == "CEP_ONLY":
+            if is_cep_qual:
+                tags.append("[CEP Qualified]")
+            else:
+                tags.append("[Emergency Non-CEP Fallback]")
+
+        if over_weekly:
+            tags.append(
+                f"[Weekly Cap Reached: {weekly_count}/{settings['max_weekly_subs']}]"
+            )
+        if over_consecutive:
+            tags.append(
+                f"[Consecutive Limit: {settings['max_consecutive_periods']}+]"
+            )
 
         if not tags:
             tags.append("Available Teacher (0)")
@@ -1984,6 +2338,10 @@ def _evaluate_candidates_for_slot(
                 "teacher_id": t_id,
                 "full_name": t["full_name"],
                 "email": t["email"],
+                "is_cep_qualified": is_cep_qual,
+                "is_over_cap": is_over_cap,
+                "has_class_request": has_class_request,
+                "class_request_created_at": open_req_at,
                 "score": score,
                 "weekly_sub_count": weekly_count,
                 "tags": tags,
@@ -1991,12 +2349,87 @@ def _evaluate_candidates_for_slot(
             }
         )
 
-    candidates.sort(key=lambda c: (-c["score"], c["weekly_sub_count"], c["teacher_id"]))
+    if is_cep_slot and sat_mode != "CEP_ONLY":
+        candidates.sort(
+            key=lambda c: (
+                c["is_over_cap"],
+                not c["is_cep_qualified"],
+                not c["has_class_request"],
+                c["class_request_created_at"] or "9999-12-31T23:59:59Z",
+                -c["score"],
+                c["weekly_sub_count"],
+                c["teacher_id"],
+            )
+        )
+    else:
+        candidates.sort(
+            key=lambda c: (
+                c["is_over_cap"],
+                not c["has_class_request"],
+                c["class_request_created_at"] or "9999-12-31T23:59:59Z",
+                -c["score"],
+                c["weekly_sub_count"],
+                c["teacher_id"],
+            )
+        )
     return candidates
 
 
+def _unlock_absent_published_substitutions(
+    db: sqlite3.Connection, sub_date: str
+) -> list[int]:
+    """Unlock any published/manual substitution whose assigned substitute is now absent for that period."""
+    leave_periods_by_teacher: dict[int, set[int]] = {}
+    for lr in db.execute(
+        """
+        SELECT teacher_id, leave_type
+        FROM leave_requests
+        WHERE start_date = ? AND status IN ('APPROVED', 'AUTO_ACTIVE');
+        """,
+        (sub_date,),
+    ).fetchall():
+        leave_periods_by_teacher.setdefault(lr["teacher_id"], set()).update(
+            _allowed_periods_for_leave_type(lr["leave_type"])
+        )
+
+    locked_subs = db.execute(
+        """
+        SELECT id, leave_id, substitute_teacher_id, period_number
+        FROM substitutions
+        WHERE sub_date = ?
+          AND substitute_teacher_id IS NOT NULL
+          AND status IN ('ASSIGNED', 'ACKNOWLEDGED')
+          AND (COALESCE(is_published, 0) = 1 OR is_manual_override = 1);
+        """,
+        (sub_date,),
+    ).fetchall()
+
+    affected_leave_ids: list[int] = []
+    for s in locked_subs:
+        if s["period_number"] in leave_periods_by_teacher.get(
+            s["substitute_teacher_id"], set()
+        ):
+            db.execute(
+                """
+                UPDATE substitutions
+                SET is_published = 0,
+                    published_at = NULL,
+                    is_manual_override = 0,
+                    acknowledged_at = NULL
+                WHERE id = ?;
+                """,
+                (s["id"],),
+            )
+            if s["leave_id"] not in affected_leave_ids:
+                affected_leave_ids.append(s["leave_id"])
+
+    if affected_leave_ids:
+        db.commit()
+    return affected_leave_ids
+
+
 def generate_substitutions_for_leave(
-    db: sqlite3.Connection, leave_id: int
+    db: sqlite3.Connection, leave_id: int, _skip_unlock: bool = False
 ) -> list[dict]:
     """Generate or re-evaluate substitutions for all affected instructional slots of an approved leave."""
     leave = db.execute(
@@ -2008,16 +2441,24 @@ def generate_substitutions_for_leave(
 
     sub_date = leave["start_date"]
     target_date = dt_date.fromisoformat(sub_date)
-    day_of_week = target_date.isoweekday()
-    if day_of_week >= 6:
+    ctx = _resolve_date_context(db, target_date)
+    if not ctx["is_working_day"]:
         return []
 
+    if not _skip_unlock:
+        unlocked_leaves = _unlock_absent_published_substitutions(db, sub_date)
+        for other_leave_id in unlocked_leaves:
+            if other_leave_id != leave_id:
+                generate_substitutions_for_leave(db, other_leave_id, _skip_unlock=True)
+
+    day_of_week = ctx["effective_dow"]
+    sat_mode = ctx["sat_mode"]
     settings = dict(_ensure_engine_settings_row(db))
     allowed_periods = _allowed_periods_for_leave_type(leave["leave_type"])
 
     affected_slots = db.execute(
         """
-        SELECT id, period_number, grade, section, subject
+        SELECT id, period_number, grade, section, subject, COALESCE(is_cep, 0) AS is_cep
         FROM master_timetable_slots
         WHERE teacher_id = ?
           AND day_of_week = ?
@@ -2033,16 +2474,28 @@ def generate_substitutions_for_leave(
         if slot["period_number"] not in allowed_periods:
             continue
 
+        slot_is_cep = (
+            _compute_is_cep(
+                slot["period_number"], slot["grade"], slot["section"], slot["is_cep"]
+            )
+            == 1
+        )
+        if sat_mode == "CEP_ONLY":
+            if slot["period_number"] > 9 or not slot_is_cep:
+                continue
+
         existing = db.execute(
             """
-            SELECT id, is_manual_override
+            SELECT id, is_manual_override, COALESCE(is_published, 0) AS is_published
             FROM substitutions
             WHERE sub_date = ? AND master_slot_id = ?;
             """,
             (sub_date, slot["id"]),
         ).fetchone()
 
-        if existing is not None and existing["is_manual_override"] == 1:
+        if existing is not None and (
+            existing["is_manual_override"] == 1 or existing["is_published"] == 1
+        ):
             continue
 
         existing_id = existing["id"] if existing is not None else None
@@ -2056,6 +2509,9 @@ def generate_substitutions_for_leave(
             section=slot["section"],
             settings=settings,
             exclude_sub_id=existing_id,
+            sat_mode=sat_mode,
+            is_cep_slot=slot_is_cep,
+            subject=slot["subject"],
         )
 
         if candidates:
@@ -2064,11 +2520,17 @@ def generate_substitutions_for_leave(
             sub_status = "ASSIGNED"
             sub_score = best["score"]
             sub_breakdown = best["score_breakdown"]
+            sub_is_class_request = 1 if best["has_class_request"] else 0
         else:
             sub_teacher_id = None
             sub_status = "UNCOVERED"
             sub_score = None
-            sub_breakdown = "No eligible teachers available within workload limits"
+            sub_breakdown = (
+                "No free CEP-qualified faculty on campus"
+                if sat_mode == "CEP_ONLY"
+                else "No eligible teachers available within workload limits"
+            )
+            sub_is_class_request = 0
 
         db.execute(
             """
@@ -2086,12 +2548,13 @@ def generate_substitutions_for_leave(
                 score,
                 score_breakdown,
                 is_manual_override,
+                is_class_request,
                 is_published,
                 published_at,
                 created_at,
                 updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, NULL, ?, ?)
             ON CONFLICT(sub_date, master_slot_id) DO UPDATE SET
                 leave_id = excluded.leave_id,
                 absent_teacher_id = excluded.absent_teacher_id,
@@ -2103,6 +2566,7 @@ def generate_substitutions_for_leave(
                 score = excluded.score,
                 score_breakdown = excluded.score_breakdown,
                 is_manual_override = 0,
+                is_class_request = excluded.is_class_request,
                 is_published = 0,
                 published_at = NULL,
                 acknowledged_at = NULL,
@@ -2121,6 +2585,7 @@ def generate_substitutions_for_leave(
                 sub_status,
                 sub_score,
                 sub_breakdown,
+                sub_is_class_request,
                 now_iso,
                 now_iso,
             ),
@@ -2173,26 +2638,18 @@ def generate_substitutions_for_date(
 ):
     """Generate or re-evaluate substitutions for all approved leaves on a date."""
     target_date = _parse_iso_date(payload.date)
-    date_str = target_date.isoformat()
+    ctx = _resolve_date_context(db, target_date)
+    date_str = ctx["date"]
 
-    if target_date.isoweekday() >= 6:
+    if not ctx["is_working_day"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Cannot generate substitutions on a weekend ({target_date.strftime('%A')}).",
+            detail=f"Cannot generate substitutions on a non-working day ({ctx['reason']}).",
         )
 
-    holiday = db.execute(
-        "SELECT holiday_date, label FROM holidays WHERE holiday_date = ?;",
-        (date_str,),
-    ).fetchone()
-    if holiday is not None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Cannot generate substitutions on a declared holiday ({holiday['label'] or 'Holiday'}).",
-        )
-
+    _unlock_absent_published_substitutions(db, date_str)
     db.execute(
-        "DELETE FROM substitutions WHERE sub_date = ? AND is_manual_override = 0;",
+        "DELETE FROM substitutions WHERE sub_date = ? AND is_manual_override = 0 AND COALESCE(is_published, 0) = 0;",
         (date_str,),
     )
     db.commit()
@@ -2235,25 +2692,34 @@ def get_substitution_matrix(
     current_user: dict = Depends(require_admin),
     db: sqlite3.Connection = Depends(get_db),
 ):
-    """Return full faculty x 6-period interactive substitution matrix and daily roster."""
+    """Return full faculty x 11-period (or 9-period on CEP_ONLY Sat) interactive matrix and daily roster."""
     target_date = _parse_iso_date(date) if date else dt_date.today()
-    date_str = target_date.isoformat()
-    weekday = target_date.isoweekday()
+    ctx = _resolve_date_context(db, target_date)
+    date_str = ctx["date"]
+    is_holiday = not ctx["is_working_day"]
+    holiday_reason = ctx["reason"] if is_holiday else None
+    effective_dow = ctx["effective_dow"]
+    sat_mode = ctx["sat_mode"]
+    periods_count = 9 if sat_mode == "CEP_ONLY" else 11
 
-    holiday = db.execute(
-        "SELECT holiday_date, label FROM holidays WHERE holiday_date = ?;",
-        (date_str,),
-    ).fetchone()
-    is_holiday = weekday >= 6 or holiday is not None
-    holiday_reason = None
-    if weekday >= 6:
-        holiday_reason = f"Weekend ({target_date.strftime('%A')})"
-    elif holiday is not None:
-        holiday_reason = holiday["label"] or "Declared Holiday"
-
-    teachers = db.execute(
-        "SELECT id, full_name, email FROM users WHERE role = 'TEACHER' ORDER BY full_name ASC, id ASC;"
-    ).fetchall()
+    if sat_mode == "CEP_ONLY":
+        teachers = db.execute(
+            """
+            SELECT id, full_name, email, COALESCE(is_cep_qualified, 0) AS is_cep_qualified
+            FROM users
+            WHERE role = 'TEACHER' AND COALESCE(is_cep_qualified, 0) = 1
+            ORDER BY full_name ASC, id ASC;
+            """
+        ).fetchall()
+    else:
+        teachers = db.execute(
+            """
+            SELECT id, full_name, email, COALESCE(is_cep_qualified, 0) AS is_cep_qualified
+            FROM users
+            WHERE role = 'TEACHER'
+            ORDER BY full_name ASC, id ASC;
+            """
+        ).fetchall()
 
     leave_by_teacher: dict[int, str] = {}
     leave_periods_by_teacher: dict[int, set[int]] = {}
@@ -2271,15 +2737,20 @@ def get_substitution_matrix(
         )
 
     regular_by_teacher_period: dict[tuple[int, int], sqlite3.Row] = {}
-    if not is_holiday and 1 <= weekday <= 5:
+    if not is_holiday and effective_dow is not None:
         for row in db.execute(
             """
-            SELECT id, teacher_id, period_number, grade, section, subject, is_instructional
+            SELECT id, teacher_id, period_number, grade, section, subject, is_instructional, COALESCE(is_cep, 0) AS is_cep
             FROM master_timetable_slots
             WHERE day_of_week = ?;
             """,
-            (weekday,),
+            (effective_dow,),
         ).fetchall():
+            if sat_mode == "CEP_ONLY":
+                if row["period_number"] > 9 or _compute_is_cep(
+                    row["period_number"], row["grade"], row["section"], row["is_cep"]
+                ) != 1:
+                    continue
             regular_by_teacher_period[(row["teacher_id"], row["period_number"])] = row
 
     roster = _fetch_substitutions_for_date(db, date_str)
@@ -2300,7 +2771,7 @@ def get_substitution_matrix(
         leave_type = leave_by_teacher.get(t_id)
         periods: list[dict] = []
 
-        for p in range(1, 7):
+        for p in range(1, periods_count + 1):
             covering_sub = sub_by_sub_period.get((t_id, p))
             reg = regular_by_teacher_period.get((t_id, p))
 
@@ -2396,6 +2867,7 @@ def get_substitution_matrix(
                 "teacher_id": t_id,
                 "full_name": t["full_name"],
                 "email": t["email"],
+                "is_cep_qualified": t["is_cep_qualified"] == 1,
                 "is_absent": is_absent,
                 "leave_type": leave_type,
                 "periods": periods,
@@ -2406,6 +2878,8 @@ def get_substitution_matrix(
         "date": date_str,
         "is_holiday": is_holiday,
         "holiday_reason": holiday_reason,
+        "sat_mode": sat_mode,
+        "periods_count": periods_count,
         "rows": matrix_rows,
         "roster": roster,
     }
@@ -2429,8 +2903,11 @@ def get_substitution_candidates(
         )
 
     target_date = dt_date.fromisoformat(sub["sub_date"])
-    day_of_week = target_date.isoweekday()
+    ctx = _resolve_date_context(db, target_date)
+    day_of_week = ctx["effective_dow"] or target_date.isoweekday()
+    sat_mode = ctx["sat_mode"]
     settings = dict(_ensure_engine_settings_row(db))
+    slot_is_cep = _compute_is_cep(sub["period_number"], sub["grade"], sub["section"]) == 1
 
     candidates = _evaluate_candidates_for_slot(
         db=db,
@@ -2442,6 +2919,10 @@ def get_substitution_candidates(
         section=sub["section"],
         settings=settings,
         exclude_sub_id=sub_id,
+        sat_mode=sat_mode,
+        is_cep_slot=slot_is_cep,
+        subject=sub["subject"],
+        include_over_cap=True,
     )
     return {
         "substitution_id": sub_id,
@@ -2830,7 +3311,9 @@ def get_analytics_summary(
             COUNT(*) AS total_slots,
             COALESCE(SUM(CASE WHEN status IN ('ASSIGNED', 'ACKNOWLEDGED') THEN 1 ELSE 0 END), 0) AS assigned_count,
             COALESCE(SUM(CASE WHEN status = 'ACKNOWLEDGED' THEN 1 ELSE 0 END), 0) AS acknowledged_count,
-            COALESCE(SUM(CASE WHEN status = 'UNCOVERED' THEN 1 ELSE 0 END), 0) AS uncovered_count
+            COALESCE(SUM(CASE WHEN status = 'UNCOVERED' THEN 1 ELSE 0 END), 0) AS uncovered_count,
+            COALESCE(SUM(CASE WHEN status IN ('ASSIGNED', 'ACKNOWLEDGED') AND COALESCE(is_class_request, 0) = 0 THEN 1 ELSE 0 END), 0) AS standard_subs_count,
+            COALESCE(SUM(CASE WHEN status IN ('ASSIGNED', 'ACKNOWLEDGED') AND COALESCE(is_class_request, 0) = 1 THEN 1 ELSE 0 END), 0) AS class_request_subs_count
         FROM substitutions
         {sub_where};
         """,
@@ -2841,6 +3324,8 @@ def get_analytics_summary(
     assigned_count = kpi_row["assigned_count"]
     acknowledged_count = kpi_row["acknowledged_count"]
     uncovered_count = kpi_row["uncovered_count"]
+    standard_subs_count = kpi_row["standard_subs_count"]
+    class_request_subs_count = kpi_row["class_request_subs_count"]
     coverage_rate = (
         round((assigned_count / total_slots) * 100, 1) if total_slots > 0 else 100.0
     )
@@ -2875,6 +3360,7 @@ def get_analytics_summary(
             SELECT substitute_teacher_id, COUNT(*) AS cnt
             FROM substitutions
             WHERE status IN ('ASSIGNED', 'ACKNOWLEDGED')
+              AND COALESCE(is_class_request, 0) = 0
               AND substitute_teacher_id IS NOT NULL
               AND sub_date BETWEEN ? AND ?
             GROUP BY substitute_teacher_id;
@@ -2896,20 +3382,27 @@ def get_analytics_summary(
         range_sub_params.append(end_iso)
     range_sub_where = f"WHERE {' AND '.join(range_sub_clauses)}"
 
-    range_map: dict[int, tuple[int, int]] = {}
+    range_map: dict[int, tuple[int, int, int, int]] = {}
     for r in db.execute(
         f"""
         SELECT
             substitute_teacher_id,
             COUNT(*) AS total_cnt,
-            COALESCE(SUM(CASE WHEN status = 'ACKNOWLEDGED' THEN 1 ELSE 0 END), 0) AS ack_cnt
+            COALESCE(SUM(CASE WHEN status = 'ACKNOWLEDGED' THEN 1 ELSE 0 END), 0) AS ack_cnt,
+            COALESCE(SUM(CASE WHEN COALESCE(is_class_request, 0) = 0 THEN 1 ELSE 0 END), 0) AS std_cnt,
+            COALESCE(SUM(CASE WHEN COALESCE(is_class_request, 0) = 1 THEN 1 ELSE 0 END), 0) AS cr_cnt
         FROM substitutions
         {range_sub_where}
         GROUP BY substitute_teacher_id;
         """,
         range_sub_params,
     ).fetchall():
-        range_map[r["substitute_teacher_id"]] = (r["total_cnt"], r["ack_cnt"])
+        range_map[r["substitute_teacher_id"]] = (
+            r["total_cnt"],
+            r["ack_cnt"],
+            r["std_cnt"],
+            r["cr_cnt"],
+        )
 
     teachers = db.execute(
         "SELECT id, full_name, email FROM users WHERE role = 'TEACHER' ORDER BY full_name ASC;"
@@ -2918,7 +3411,7 @@ def get_analytics_summary(
     teacher_workload = []
     for t in teachers:
         t_id = t["id"]
-        total_subs, ack_subs = range_map.get(t_id, (0, 0))
+        total_subs, ack_subs, std_subs, cr_subs = range_map.get(t_id, (0, 0, 0, 0))
         teacher_workload.append(
             {
                 "teacher_id": t_id,
@@ -2926,6 +3419,8 @@ def get_analytics_summary(
                 "email": t["email"],
                 "weekly_subs": weekly_map.get(t_id, 0),
                 "total_subs": total_subs,
+                "standard_subs": std_subs,
+                "class_request_subs": cr_subs,
                 "acknowledged_subs": ack_subs,
                 "max_weekly_subs": max_weekly_subs,
             }
@@ -2970,6 +3465,8 @@ def get_analytics_summary(
             "assigned_count": assigned_count,
             "acknowledged_count": acknowledged_count,
             "uncovered_count": uncovered_count,
+            "standard_subs_count": standard_subs_count,
+            "class_request_subs_count": class_request_subs_count,
             "coverage_rate": coverage_rate,
             "approved_leaves_count": approved_leaves_count,
             "open_class_requests_count": open_class_requests_count,

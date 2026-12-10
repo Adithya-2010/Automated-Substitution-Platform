@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-
-const PERIODS = [1, 2, 3, 4, 5, 6];
+import { getPeriodInfo, PERIOD_SCHEDULE } from "../constants/schedule";
 
 function getCellClass(slot, isHoliday) {
   if (isHoliday) return "cell-holiday";
@@ -153,6 +152,11 @@ export default function WeeklyTimetableGrid({
                     <div className="muted-text" style={{ fontWeight: 500 }}>
                       {day.date}
                     </div>
+                    {day.sat_mode === "CEP_ONLY" && !day.is_holiday && (
+                      <div style={{ marginTop: "0.25rem" }}>
+                        <span className="badge badge-cep">CEP-Only Sat</span>
+                      </div>
+                    )}
                     {day.is_holiday && (
                       <div style={{ marginTop: "0.25rem" }}>
                         <span className="badge badge-pending">
@@ -165,9 +169,19 @@ export default function WeeklyTimetableGrid({
               </tr>
             </thead>
             <tbody>
-              {PERIODS.map((period) => (
+              {PERIOD_SCHEDULE.map((pInfo) => {
+                const period = pInfo.periodNumber;
+                return (
                 <tr key={period}>
-                  <td className="period-row-label">P{period}</td>
+                  <td className="period-row-label">
+                    <div>
+                      {pInfo.label}{" "}
+                      {pInfo.isCep && (
+                        <span className="badge badge-cep">CEP</span>
+                      )}
+                    </div>
+                    <span className="period-time-sub">{pInfo.time}</span>
+                  </td>
                   {days.map((day) => {
                     const matchingSlots = day.slots.filter(
                       (s) => s.period_number === period
@@ -245,7 +259,8 @@ export default function WeeklyTimetableGrid({
                     );
                   })}
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -261,7 +276,8 @@ export default function WeeklyTimetableGrid({
             <div>
               <h3 className="card-title" style={{ fontSize: "1.05rem" }}>
                 Period Inspector — {selectedCell.day.day_name} (
-                {selectedCell.day.date}) · Period {selectedCell.period}
+                {selectedCell.day.date}) · Period {selectedCell.period} (
+                {getPeriodInfo(selectedCell.period).time})
               </h3>
             </div>
             <div className="button-row">

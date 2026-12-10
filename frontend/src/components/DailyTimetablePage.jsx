@@ -5,6 +5,7 @@ import {
   getMySubstitutions,
   getWeeklyTimetable,
 } from "../api";
+import { getPeriodInfo } from "../constants/schedule";
 import WeeklyTimetableGrid from "./WeeklyTimetableGrid";
 
 function toLocalIsoDate(dateObj) {
@@ -201,12 +202,19 @@ export default function DailyTimetablePage() {
               <tbody>
                 {mySubs.map((sub) => {
                   const isAcked = sub.status === "ACKNOWLEDGED";
+                  const pInfo = getPeriodInfo(sub.period_number);
                   return (
                     <tr key={sub.id}>
                       <td>
                         <strong>{sub.sub_date}</strong>
                       </td>
-                      <td>Period {sub.period_number}</td>
+                      <td>
+                        <strong>Period {sub.period_number}</strong>{" "}
+                        {pInfo.isCep && (
+                          <span className="badge badge-cep">CEP</span>
+                        )}
+                        <span className="period-time-sub">{pInfo.time}</span>
+                      </td>
                       <td>
                         {sub.grade} - {sub.section}
                       </td>
@@ -326,7 +334,18 @@ export default function DailyTimetablePage() {
               No classes scheduled for you on {selectedDate}.
             </div>
           ) : (
-            <div className="table-wrap">
+            <>
+              {schedule.sat_mode === "CEP_ONLY" && (
+                <div
+                  className="alert-warning"
+                  role="status"
+                  style={{ marginBottom: "1rem" }}
+                >
+                  <strong>Special CEP-Only Working Saturday:</strong> CEP
+                  Faculty &amp; Sections Only (Ends 03:10 PM).
+                </div>
+              )}
+              <div className="table-wrap">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -340,6 +359,7 @@ export default function DailyTimetablePage() {
                   {schedule.slots.map((slot) => {
                     const isSub = Boolean(slot.is_substitution);
                     const isOnLeave = slot.status === "ON_LEAVE";
+                    const pInfo = getPeriodInfo(slot.period_number);
 
                     return (
                       <tr
@@ -347,7 +367,11 @@ export default function DailyTimetablePage() {
                         className={isOnLeave ? "row-uncovered" : undefined}
                       >
                         <td>
-                          <strong>Period {slot.period_number}</strong>
+                          <strong>Period {slot.period_number}</strong>{" "}
+                          {pInfo.isCep && (
+                            <span className="badge badge-cep">CEP</span>
+                          )}
+                          <span className="period-time-sub">{pInfo.time}</span>
                         </td>
                         <td>
                           {slot.grade} - {slot.section}
@@ -389,6 +413,7 @@ export default function DailyTimetablePage() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </>
       )}
