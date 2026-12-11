@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 import hashlib
 import secrets
 
@@ -28,19 +29,28 @@ def seed_engine_settings(conn) -> None:
     )
 
 
-def seed_users(conn) -> dict[str, int]:
-    """Insert demo admin and teacher accounts idempotently and return email -> id map."""
-    # (email, password, full_name, role, is_cep_qualified, department)
-    users = [
-        ("admin@school.edu", "admin123", "School Administrator", "ADMIN", 0, "Administration"),
-        ("teacher1@school.edu", "teacher123", "Aarav Sharma", "TEACHER", 1, "Mathematics"),
-        ("teacher2@school.edu", "teacher123", "Priya Nair", "TEACHER", 1, "Science"),
-        ("teacher3@school.edu", "teacher123", "Rohan Verma", "TEACHER", 0, "English"),
-        ("teacher4@school.edu", "teacher123", "Meera Iyer", "TEACHER", 0, "History"),
-        ("teacher5@school.edu", "teacher123", "Kabir Patel", "TEACHER", 1, "Computer Science"),
-    ]
+ACCOUNTS = [
+    ("admin@school.edu", "admin123", "School Administrator", "ADMIN", 0, "Administration"),
+    # 6 CEP-Qualified Teachers (is_cep_qualified = 1)
+    ("teacher1@school.edu", "teacher123", "Aarav Sharma", "TEACHER", 1, "Mathematics"),
+    ("teacher2@school.edu", "teacher123", "Priya Nair", "TEACHER", 1, "Physics"),
+    ("teacher3@school.edu", "teacher123", "Vikram Rao", "TEACHER", 1, "Chemistry"),
+    ("teacher4@school.edu", "teacher123", "Ananya Sen", "TEACHER", 1, "Biology"),
+    ("teacher5@school.edu", "teacher123", "Kabir Patel", "TEACHER", 1, "Computer Science"),
+    ("teacher6@school.edu", "teacher123", "Sneha Kulkarni", "TEACHER", 1, "Economics"),
+    # 6 Regular Senior Faculty (is_cep_qualified = 0)
+    ("teacher7@school.edu", "teacher123", "Rohan Verma", "TEACHER", 0, "English"),
+    ("teacher8@school.edu", "teacher123", "Meera Iyer", "TEACHER", 0, "Mathematics"),
+    ("teacher9@school.edu", "teacher123", "Arjun Menon", "TEACHER", 0, "Physics"),
+    ("teacher10@school.edu", "teacher123", "Divya Kapoor", "TEACHER", 0, "Chemistry"),
+    ("teacher11@school.edu", "teacher123", "Siddharth Joshi", "TEACHER", 0, "Biology"),
+    ("teacher12@school.edu", "teacher123", "Neha Desai", "TEACHER", 0, "Economics"),
+]
 
-    for email, password, full_name, role, is_cep_qualified, department in users:
+
+def seed_users(conn) -> dict[str, int]:
+    """Insert demo admin and 12 teacher accounts idempotently and return email -> id map."""
+    for email, password, full_name, role, is_cep_qualified, department in ACCOUNTS:
         norm_email = email.strip().lower()
         conn.execute(
             """
@@ -61,11 +71,12 @@ def seed_users(conn) -> dict[str, int]:
         conn.execute(
             """
             UPDATE users
-            SET is_cep_qualified = ?,
+            SET full_name = ?,
+                is_cep_qualified = ?,
                 department = ?
             WHERE email = ?;
             """,
-            (is_cep_qualified, department, norm_email),
+            (full_name, is_cep_qualified, department, norm_email),
         )
 
     rows = conn.execute("SELECT id, email FROM users;").fetchall()
@@ -73,94 +84,181 @@ def seed_users(conn) -> dict[str, int]:
 
 
 def seed_master_timetable(conn, user_ids: dict[str, int]) -> None:
-    """Populate Monday-Friday (days 1-5), 11-period schedule with CEP sections (11-D/E/F)."""
-    # (teacher_email, period_number, grade, section, subject, is_instructional)
-    daily_template = [
-        # Period 1 (08:30 - 09:10)
-        ("teacher1@school.edu", 1, "Grade 11", "D", "Mathematics (CEP)", 1),
-        ("teacher2@school.edu", 1, "Grade 11", "E", "Physics (CEP)", 1),
-        ("teacher3@school.edu", 1, "Grade 9", "A", "English", 1),
-        ("teacher4@school.edu", 1, "Grade 9", "B", "History", 1),
-        # Period 2 (09:10 - 09:50)
-        ("teacher1@school.edu", 2, "Grade 11", "E", "Mathematics (CEP)", 1),
-        ("teacher2@school.edu", 2, "Grade 11", "D", "Physics (CEP)", 1),
-        ("teacher3@school.edu", 2, "Grade 9", "B", "English", 1),
-        ("teacher4@school.edu", 2, "Grade 9", "A", "History", 1),
-        # Period 3 (09:50 - 10:30)
-        ("teacher3@school.edu", 3, "Grade 10", "A", "English", 1),
-        ("teacher4@school.edu", 3, "Grade 10", "B", "History", 1),
-        ("teacher5@school.edu", 3, "Grade 11", "F", "Computer Science (CEP)", 1),
-        # Period 4 (10:40 - 11:20)
-        ("teacher1@school.edu", 4, "Grade 10", "A", "Mathematics", 1),
-        ("teacher2@school.edu", 4, "Grade 10", "B", "Science", 1),
-        ("teacher5@school.edu", 4, "Grade 11", "D", "Computer Science (CEP)", 1),
-        # Period 5 (11:20 - 12:00)
-        ("teacher1@school.edu", 5, "Grade 9", "A", "Mathematics", 1),
-        ("teacher2@school.edu", 5, "Grade 9", "B", "Science", 1),
-        ("teacher5@school.edu", 5, "Grade 11", "E", "Computer Science (CEP)", 1),
-        # Period 6 (12:00 - 12:40)
-        ("teacher3@school.edu", 6, "Grade 10", "B", "English", 1),
-        ("teacher4@school.edu", 6, "Grade 10", "A", "History", 1),
-        ("teacher5@school.edu", 6, "Grade 9", "B", "Computer Science", 1),
-        # Period 7 (12:40 - 01:20)
-        ("teacher1@school.edu", 7, "Grade 11", "F", "Mathematics (CEP)", 1),
-        ("teacher3@school.edu", 7, "Grade 9", "A", "English", 1),
-        ("teacher4@school.edu", 7, "Grade 9", "B", "History", 1),
-        # Period 8 (01:50 - 02:30)
-        ("teacher2@school.edu", 8, "Grade 11", "F", "Physics (CEP)", 1),
-        ("teacher3@school.edu", 8, "Grade 10", "A", "English", 1),
-        ("teacher4@school.edu", 8, "Grade 10", "B", "History", 1),
-        # Period 9 (02:30 - 03:10) - Regular school ends
-        ("teacher1@school.edu", 9, "Grade 10", "B", "Mathematics", 1),
-        ("teacher2@school.edu", 9, "Grade 10", "A", "Science", 1),
-        ("teacher4@school.edu", 9, "Grade 9", "A", "History", 1),
-        ("teacher5@school.edu", 9, "Grade 9", "B", "Computer Science", 1),
-        # Period 10 (03:20 - 04:00) - CEP Period
-        ("teacher1@school.edu", 10, "Grade 11", "D", "CEP Math Problem Solving", 1),
-        ("teacher2@school.edu", 10, "Grade 11", "E", "CEP Physics Lab", 1),
-        ("teacher5@school.edu", 10, "Grade 11", "F", "CEP Coding Workshop", 1),
-        # Period 11 (04:00 - 04:40) - CEP Period
-        ("teacher1@school.edu", 11, "Grade 11", "E", "CEP Math Olympiad", 1),
-        ("teacher2@school.edu", 11, "Grade 11", "F", "CEP Physics Clinic", 1),
-        ("teacher5@school.edu", 11, "Grade 11", "D", "CEP Systems Lab", 1),
-    ]
+    """Populate conflict-free Mon-Fri 11-period master timetable for all 12 teachers."""
+    # Group A: 6 CEP-Qualified Teachers teaching 11-D, 11-E, 11-F across P1..P11
+    # Each teacher has 5-6 periods/day and max 2 consecutive periods.
+    cep_period_teachers = {
+        1: ["teacher1@school.edu", "teacher2@school.edu", "teacher4@school.edu"],
+        2: ["teacher1@school.edu", "teacher3@school.edu", "teacher5@school.edu"],
+        3: ["teacher2@school.edu", "teacher3@school.edu", "teacher6@school.edu"],
+        4: ["teacher1@school.edu", "teacher4@school.edu", "teacher5@school.edu"],
+        5: ["teacher1@school.edu", "teacher3@school.edu", "teacher6@school.edu"],
+        6: ["teacher2@school.edu", "teacher3@school.edu", "teacher5@school.edu"],
+        7: ["teacher2@school.edu", "teacher4@school.edu", "teacher6@school.edu"],
+        8: ["teacher1@school.edu", "teacher4@school.edu", "teacher5@school.edu"],
+        9: ["teacher2@school.edu", "teacher3@school.edu", "teacher6@school.edu"],
+        10: ["teacher1@school.edu", "teacher3@school.edu", "teacher5@school.edu"],
+        11: ["teacher2@school.edu", "teacher4@school.edu", "teacher6@school.edu"],
+    }
+    cep_sections = [("Grade 11", "D"), ("Grade 11", "E"), ("Grade 11", "F")]
+
+    # Group B: 6 Regular Senior Faculty teaching 9-A, 9-B, 10-A, 10-B, 11-A, 11-B across P1..P9
+    # Each teacher has 5-6 periods/day and max 2 consecutive periods.
+    regular_period_slots = {
+        1: [
+            ("teacher7@school.edu", "Grade 9", "A"),
+            ("teacher8@school.edu", "Grade 9", "B"),
+            ("teacher10@school.edu", "Grade 10", "A"),
+            ("teacher11@school.edu", "Grade 10", "B"),
+        ],
+        2: [
+            ("teacher7@school.edu", "Grade 10", "A"),
+            ("teacher9@school.edu", "Grade 10", "B"),
+            ("teacher10@school.edu", "Grade 11", "A"),
+            ("teacher12@school.edu", "Grade 11", "B"),
+        ],
+        3: [
+            ("teacher8@school.edu", "Grade 9", "A"),
+            ("teacher9@school.edu", "Grade 9", "B"),
+            ("teacher11@school.edu", "Grade 11", "A"),
+        ],
+        4: [
+            ("teacher7@school.edu", "Grade 9", "B"),
+            ("teacher8@school.edu", "Grade 10", "B"),
+            ("teacher12@school.edu", "Grade 11", "B"),
+        ],
+        5: [
+            ("teacher7@school.edu", "Grade 9", "A"),
+            ("teacher9@school.edu", "Grade 10", "A"),
+            ("teacher10@school.edu", "Grade 11", "A"),
+            ("teacher12@school.edu", "Grade 11", "B"),
+        ],
+        6: [
+            ("teacher8@school.edu", "Grade 9", "B"),
+            ("teacher9@school.edu", "Grade 10", "A"),
+            ("teacher11@school.edu", "Grade 10", "B"),
+        ],
+        7: [
+            ("teacher7@school.edu", "Grade 9", "A"),
+            ("teacher8@school.edu", "Grade 10", "B"),
+            ("teacher10@school.edu", "Grade 11", "A"),
+            ("teacher12@school.edu", "Grade 11", "B"),
+        ],
+        8: [
+            ("teacher7@school.edu", "Grade 9", "B"),
+            ("teacher9@school.edu", "Grade 10", "A"),
+            ("teacher11@school.edu", "Grade 11", "A"),
+            ("teacher12@school.edu", "Grade 11", "B"),
+        ],
+        9: [
+            ("teacher8@school.edu", "Grade 9", "A"),
+            ("teacher9@school.edu", "Grade 9", "B"),
+            ("teacher10@school.edu", "Grade 10", "A"),
+            ("teacher11@school.edu", "Grade 10", "B"),
+        ],
+    }
+
+    dept_by_email = {acc[0].lower(): acc[5] for acc in ACCOUNTS}
 
     for day_of_week in range(1, 6):
-        for email, period, grade, section, subject, is_instructional in daily_template:
-            # Mark Friday Period 9 for Grade 9 B as non-instructional Study Hall
-            slot_subject = subject
-            slot_instructional = is_instructional
-            if day_of_week == 5 and period == 9 and grade == "Grade 9" and section == "B":
-                slot_subject = "Study Hall"
-                slot_instructional = 0
-
-            is_cep = _compute_is_cep(period, grade, section)
-
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO master_timetable_slots (
-                    teacher_id,
-                    day_of_week,
-                    period_number,
-                    grade,
-                    section,
-                    subject,
-                    is_instructional,
-                    is_cep
+        # Insert CEP slots (rotate section assignment by day_of_week for variety)
+        for period, teachers in cep_period_teachers.items():
+            for idx, email in enumerate(teachers):
+                grade, section = cep_sections[(idx + day_of_week - 1) % len(cep_sections)]
+                dept = dept_by_email[email]
+                subject = f"CEP {dept}" if period >= 10 else f"{dept} (CEP)"
+                is_cep = _compute_is_cep(period, grade, section, 1)
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO master_timetable_slots (
+                        teacher_id, day_of_week, period_number,
+                        grade, section, subject, is_instructional, is_cep
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 1, ?);
+                    """,
+                    (user_ids[email], day_of_week, period, grade, section, subject, is_cep),
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
-                """,
-                (
-                    user_ids[email],
-                    day_of_week,
-                    period,
-                    grade,
-                    section,
-                    slot_subject,
-                    slot_instructional,
-                    is_cep,
-                ),
-            )
+
+        # Insert Regular Senior Faculty slots
+        for period, entries in regular_period_slots.items():
+            for email, grade, section in entries:
+                subject = dept_by_email[email]
+                is_instructional = 1
+                if day_of_week == 5 and period == 9 and grade == "Grade 9" and section == "B":
+                    subject = "Study Hall"
+                    is_instructional = 0
+
+                is_cep = _compute_is_cep(period, grade, section, 0)
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO master_timetable_slots (
+                        teacher_id, day_of_week, period_number,
+                        grade, section, subject, is_instructional, is_cep
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        user_ids[email],
+                        day_of_week,
+                        period,
+                        grade,
+                        section,
+                        subject,
+                        is_instructional,
+                        is_cep,
+                    ),
+                )
+
+
+def seed_calendar_examples(conn) -> tuple[str, str, str]:
+    """Seed 1 upcoming Holiday, 1 Regular Working Saturday, and 1 CEP-Only Working Saturday."""
+    today = date.today()
+    days_until_sat = (5 - today.weekday()) % 7
+    if days_until_sat == 0:
+        days_until_sat = 7
+
+    regular_sat = today + timedelta(days=days_until_sat)
+    cep_sat = regular_sat + timedelta(days=7)
+
+    # Upcoming weekday holiday (next Wednesday)
+    days_until_wed = (2 - today.weekday()) % 7
+    if days_until_wed == 0:
+        days_until_wed = 7
+    upcoming_holiday = today + timedelta(days=days_until_wed)
+
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO holidays (holiday_date, label)
+        VALUES (?, ?);
+        """,
+        (upcoming_holiday.isoformat(), "Founder's Day"),
+    )
+
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO working_saturdays (sat_date, day_of_week, mode, note)
+        VALUES (?, ?, 'REGULAR', ?);
+        """,
+        (
+            regular_sat.isoformat(),
+            1,
+            "Regular Working Saturday (Follows Monday Timetable)",
+        ),
+    )
+
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO working_saturdays (sat_date, day_of_week, mode, note)
+        VALUES (?, ?, 'CEP_ONLY', ?);
+        """,
+        (
+            cep_sat.isoformat(),
+            3,
+            "Special CEP-Only Saturday (CEP Faculty & Sections Only, Ends 03:10 PM)",
+        ),
+    )
+
+    return upcoming_holiday.isoformat(), regular_sat.isoformat(), cep_sat.isoformat()
 
 
 def seed_database() -> None:
@@ -171,6 +269,7 @@ def seed_database() -> None:
         seed_engine_settings(conn)
         user_ids = seed_users(conn)
         seed_master_timetable(conn, user_ids)
+        holiday_dt, reg_sat_dt, cep_sat_dt = seed_calendar_examples(conn)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -178,7 +277,18 @@ def seed_database() -> None:
     finally:
         conn.close()
 
+    print("\n=== Seeded Accounts ===")
+    print(f"{'Email':<22} {'Password':<12} {'Role':<8} {'Department':<18} {'CEP'}")
+    print("-" * 72)
+    for email, password, _name, role, is_cep, dept in ACCOUNTS:
+        cep_label = "YES" if is_cep else "NO"
+        print(f"{email:<22} {password:<12} {role:<8} {dept:<18} {cep_label}")
+    print("-" * 72)
+    print(f"Upcoming Holiday:        {holiday_dt} (Founder's Day)")
+    print(f"Regular Working Sat:     {reg_sat_dt} (Follows Monday)")
+    print(f"CEP-Only Working Sat:    {cep_sat_dt} (Follows Wednesday)")
+    print("Database seeded successfully.")
+
 
 if __name__ == "__main__":
     seed_database()
-    print("Database seeded successfully.")

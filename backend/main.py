@@ -2206,13 +2206,12 @@ def _evaluate_candidates_for_slot(
 
     target_class = (grade.strip().lower(), section.strip().lower())
     target_grade = grade.strip().lower()
-    target_subject = subject.strip().lower()
 
-    # Map teacher_id -> earliest created_at for matching OPEN class request
+    # Map teacher_id -> earliest created_at for matching OPEN class request (grade + section only)
     teacher_open_req_at: dict[int, str] = {}
     for row in db.execute(
         """
-        SELECT teacher_id, grade, section, subject, created_at
+        SELECT teacher_id, grade, section, created_at
         FROM class_requests
         WHERE status = 'OPEN'
         ORDER BY created_at ASC, id ASC;
@@ -2220,10 +2219,7 @@ def _evaluate_candidates_for_slot(
     ).fetchall():
         r_grade = row["grade"].strip().lower()
         r_section = row["section"].strip().lower()
-        r_subject = (row["subject"] or "").strip().lower()
         if (r_grade, r_section) != target_class:
-            continue
-        if target_subject and r_subject and r_subject != target_subject:
             continue
         t_id = row["teacher_id"]
         if t_id not in teacher_open_req_at:
