@@ -1,5 +1,9 @@
-import { useEffect, useState } from "react";
-import { getPeriodInfo, PERIOD_SCHEDULE } from "../constants/schedule";
+import { Fragment, useEffect, useState } from "react";
+import {
+  BREAK_AFTER_PERIOD,
+  getPeriodInfo,
+  PERIOD_SCHEDULE,
+} from "../constants/schedule";
 
 function getCellClass(slot, isHoliday) {
   if (isHoliday) return "cell-holiday";
@@ -171,8 +175,10 @@ export default function WeeklyTimetableGrid({
             <tbody>
               {PERIOD_SCHEDULE.map((pInfo) => {
                 const period = pInfo.periodNumber;
+                const breakLabel = BREAK_AFTER_PERIOD[period];
                 return (
-                <tr key={period}>
+                <Fragment key={period}>
+                <tr>
                   <td className="period-row-label">
                     <div>
                       {pInfo.label}{" "}
@@ -259,6 +265,12 @@ export default function WeeklyTimetableGrid({
                     );
                   })}
                 </tr>
+                {breakLabel && (
+                  <tr className="break-divider-row">
+                    <td colSpan={days.length + 1}>{breakLabel}</td>
+                  </tr>
+                )}
+                </Fragment>
                 );
               })}
             </tbody>

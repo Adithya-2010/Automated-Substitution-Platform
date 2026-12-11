@@ -71,10 +71,35 @@ function getDefaultTab(role) {
   return role === "ADMIN" ? "substitution-board" : "timetable";
 }
 
+function getInitialTheme() {
+  const saved = localStorage.getItem("theme");
+  if (saved === "light" || saved === "dark") {
+    return saved;
+  }
+  if (
+    typeof window !== "undefined" &&
+    window.matchMedia &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches
+  ) {
+    return "dark";
+  }
+  return "light";
+}
+
 export default function App() {
   const [user, setUser] = useState(null);
   const [activeTab, setActiveTab] = useState("timetable");
   const [isCheckingAuth, setIsCheckingAuth] = useState(() => Boolean(getToken()));
+  const [theme, setTheme] = useState(getInitialTheme);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("theme", theme);
+  }, [theme]);
+
+  function handleToggleTheme() {
+    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+  }
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -147,6 +172,8 @@ export default function App() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         onLogout={handleLogout}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
       />
 
       <main className="main-container">

@@ -250,8 +250,8 @@ export default function SubstitutionBoardPage() {
   return (
     <div className="page-stack">
       <section className="card no-print">
-        <div className="card-header">
-          <div>
+        <div className="card-header sub-board-header">
+          <div className="sub-board-title-block">
             <div style={{ display: "flex", alignItems: "center", gap: "0.65rem", flexWrap: "wrap" }}>
               <h1 className="card-title">Substitution Board</h1>
               {roster.length > 0 && (
@@ -259,7 +259,7 @@ export default function SubstitutionBoardPage() {
                   className={`badge ${
                     unpublishedAssignedCount > 0 || !hasPublishedSlots
                       ? "badge-pending"
-                      : "badge-approved"
+                      : "badge-published"
                   }`}
                 >
                   {unpublishedAssignedCount > 0 || !hasPublishedSlots
@@ -274,8 +274,8 @@ export default function SubstitutionBoardPage() {
             </p>
           </div>
 
-          <div className="button-row">
-            <div className="form-field" style={{ minWidth: "165px" }}>
+          <div className="button-row sub-board-actions">
+            <div className="form-field sub-board-date-field" style={{ minWidth: "165px" }}>
               <label className="form-label" htmlFor="sub-board-date">
                 Target Date
               </label>
@@ -290,7 +290,7 @@ export default function SubstitutionBoardPage() {
 
             <button
               type="button"
-              className="btn btn-secondary"
+              className="btn btn-secondary sub-board-rerun-btn"
               style={{ alignSelf: "flex-end" }}
               disabled={isGenerating || isPublishing || isLoading}
               onClick={handleRerunEngine}
@@ -300,7 +300,7 @@ export default function SubstitutionBoardPage() {
 
             <button
               type="button"
-              className="btn btn-success"
+              className="btn btn-success sub-board-publish-btn"
               style={{ alignSelf: "flex-end" }}
               disabled={
                 unpublishedAssignedCount === 0 ||
@@ -517,8 +517,11 @@ export default function SubstitutionBoardPage() {
                         }}
                       >
                         <strong>{row.full_name}</strong>
+                        {row.is_cep_qualified && (
+                          <span className="badge badge-cep">CEP</span>
+                        )}
                         {row.is_absent && (
-                          <span className="badge badge-rejected">ABSENT</span>
+                          <span className="badge badge-rejected">ON LEAVE</span>
                         )}
                       </div>
                       <div className="muted-text" style={{ fontSize: "0.75rem" }}>
@@ -623,7 +626,7 @@ export default function SubstitutionBoardPage() {
           </div>
         ) : (
           <div className="table-wrap">
-            <table className="data-table">
+            <table className="data-table print-roster-table">
               <thead>
                 <tr>
                   <th>Period</th>
@@ -631,8 +634,8 @@ export default function SubstitutionBoardPage() {
                   <th>Absent Teacher</th>
                   <th>Relief / Substitute Teacher</th>
                   <th>Subject</th>
-                  <th>Match Reason / Score</th>
-                  <th>Publish Status</th>
+                  <th className="no-print-col">Match Reason / Score</th>
+                  <th className="no-print-col">Publish Status</th>
                   <th className="print-only-col">Teacher Sign</th>
                 </tr>
               </thead>
@@ -656,17 +659,22 @@ export default function SubstitutionBoardPage() {
                         {item.grade} - {item.section}
                       </td>
                       <td>{item.absent_teacher_name}</td>
-                      <td>
+                      <td className="print-roster-sub-cell">
                         {isUncovered ? (
                           <span className="badge badge-rejected">
-                            UNASSIGNED
+                            UNCOVERED
                           </span>
                         ) : (
-                          <span>
+                          <span className="print-roster-sub-assigned">
                             <strong>{item.substitute_teacher_name}</strong>{" "}
                             {item.status === "ACKNOWLEDGED" && (
                               <span className="badge badge-approved">
-                                ACKNOWLEDGED
+                                ACKNOWLEDGED ✓
+                              </span>
+                            )}{" "}
+                            {item.is_class_request === 1 && (
+                              <span className="badge badge-class-request">
+                                CLASS REQUEST
                               </span>
                             )}{" "}
                             {item.is_manual_override === 1 && (
@@ -678,16 +686,19 @@ export default function SubstitutionBoardPage() {
                         )}
                       </td>
                       <td>{item.subject}</td>
-                      <td style={{ whiteSpace: "normal", minWidth: "210px" }}>
+                      <td
+                        className="no-print-col"
+                        style={{ whiteSpace: "normal", minWidth: "210px" }}
+                      >
                         <span className="muted-text">
                           {item.score_breakdown || "—"}
                         </span>
                       </td>
-                      <td>
+                      <td className="no-print-col">
                         <span
                           className={`badge ${
                             item.is_published === 1
-                              ? "badge-approved"
+                              ? "badge-published"
                               : "badge-pending"
                           }`}
                         >
@@ -782,7 +793,7 @@ export default function SubstitutionBoardPage() {
                 />
               </div>
 
-              <div className="button-row" style={{ justifyContent: "flex-end" }}>
+              <div className="button-row modal-footer-actions" style={{ justifyContent: "flex-end" }}>
                 <button
                   type="button"
                   className="btn btn-secondary"

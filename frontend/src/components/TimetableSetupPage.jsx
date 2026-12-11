@@ -67,6 +67,7 @@ export default function TimetableSetupPage() {
   const [slots, setSlots] = useState([]);
   const [isLoadingSlots, setIsLoadingSlots] = useState(true);
   const [slotsError, setSlotsError] = useState("");
+  const [showPreview, setShowPreview] = useState(false);
 
   const [holidays, setHolidays] = useState([]);
   const [isLoadingHolidays, setIsLoadingHolidays] = useState(true);
@@ -281,365 +282,114 @@ export default function TimetableSetupPage() {
 
   return (
     <div className="page-stack">
-      {/* Interactive Master Timetable Grid */}
+      {/* 1. Declared Holidays */}
       <section className="card">
         <div className="card-header">
           <div>
-            <h1 className="card-title">Interactive Master Timetable Grid</h1>
+            <h1 className="card-title">Declared Holidays &amp; No-School Dates</h1>
             <p className="card-subtitle">
-              Inspect weekly schedules by teacher or class with live holiday,
-              leave, and substitution overlays.
+              Declared holidays block leave intake and show as non-school days.
             </p>
           </div>
-
-          <div className="filter-tabs" role="tablist" aria-label="Grid filter mode">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filterMode === "teacher"}
-              className={`nav-tab ${filterMode === "teacher" ? "active" : ""}`}
-              onClick={() => setFilterMode("teacher")}
-            >
-              View by Teacher
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={filterMode === "class"}
-              className={`nav-tab ${filterMode === "class" ? "active" : ""}`}
-              onClick={() => setFilterMode("class")}
-            >
-              View by Class
-            </button>
-          </div>
         </div>
 
-        <div className="inline-form-row" style={{ marginBottom: "1.25rem" }}>
-          <div className="form-field" style={{ maxWidth: "200px" }}>
-            <label className="form-label" htmlFor="admin-grid-date">
-              Week Date
-            </label>
-            <input
-              id="admin-grid-date"
-              type="date"
-              className="form-input"
-              value={gridDate}
-              onChange={(e) => setGridDate(e.target.value)}
-            />
-          </div>
-
-          {filterMode === "teacher" ? (
-            <div className="form-field">
-              <label className="form-label" htmlFor="admin-grid-teacher">
-                Teacher
-              </label>
-              <select
-                id="admin-grid-teacher"
-                className="form-input"
-                value={selectedTeacherId}
-                onChange={(e) => setSelectedTeacherId(e.target.value)}
-              >
-                {options.teachers.length === 0 ? (
-                  <option value="">No teachers found</option>
-                ) : (
-                  options.teachers.map((t) => (
-                    <option key={t.id} value={String(t.id)}>
-                      {t.full_name} ({t.email})
-                    </option>
-                  ))
-                )}
-              </select>
+        <form className="form-stack" onSubmit={handleAddHoliday}>
+          {holidayError && (
+            <div className="alert-error" role="alert">
+              {holidayError}
             </div>
-          ) : (
-            <>
-              <div className="form-field">
-                <label className="form-label" htmlFor="admin-grid-grade">
-                  Grade
-                </label>
-                <select
-                  id="admin-grid-grade"
-                  className="form-input"
-                  value={selectedGrade}
-                  onChange={(e) => setSelectedGrade(e.target.value)}
-                >
-                  {options.grades.length === 0 ? (
-                    <option value="">No grades</option>
-                  ) : (
-                    options.grades.map((g) => (
-                      <option key={g} value={g}>
-                        {g}
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
-
-              <div className="form-field">
-                <label className="form-label" htmlFor="admin-grid-section">
-                  Section
-                </label>
-                <select
-                  id="admin-grid-section"
-                  className="form-input"
-                  value={selectedSection}
-                  onChange={(e) => setSelectedSection(e.target.value)}
-                >
-                  {options.sections.length === 0 ? (
-                    <option value="">No sections</option>
-                  ) : (
-                    options.sections.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
-            </>
           )}
-        </div>
-
-        <WeeklyTimetableGrid
-          weeklyData={weeklyData}
-          isLoading={isLoadingWeekly}
-          error={weeklyError}
-          onPrevWeek={() => setGridDate((d) => shiftIsoDate(d, -7))}
-          onThisWeek={() => setGridDate(getDefaultWeekdayDate())}
-          onNextWeek={() => setGridDate((d) => shiftIsoDate(d, 7))}
-        />
-      </section>
-
-      <div className="two-col-grid">
-        {/* CSV Timetable Import */}
-        <section className="card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Master Timetable CSV Import</h2>
-              <p className="card-subtitle">
-                Upload a CSV to validate and replace all master timetable slots.
-              </p>
+          {holidaySuccess && (
+            <div className="alert-success" role="status">
+              {holidaySuccess}
             </div>
-          </div>
+          )}
 
-          <form className="form-stack" onSubmit={handleCsvUpload}>
-            {uploadError && (
-              <div className="alert-error" role="alert">
-                {uploadError}
-              </div>
-            )}
-            {uploadSuccess && (
-              <div className="alert-success" role="status">
-                {uploadSuccess}
-              </div>
-            )}
-
+          <div className="inline-form-row">
             <div className="form-field">
-              <label className="form-label" htmlFor="timetable-csv-input">
-                Timetable CSV File
+              <label className="form-label" htmlFor="holiday-date-input">
+                Holiday Date
               </label>
               <input
-                ref={fileInputRef}
-                id="timetable-csv-input"
-                type="file"
-                accept=".csv,text/csv"
+                id="holiday-date-input"
+                type="date"
                 className="form-input"
-                onChange={(e) => {
-                  setSelectedFile(e.target.files?.[0] || null);
-                  setUploadError("");
-                  setUploadSuccess("");
-                }}
+                value={holidayDate}
+                onChange={(e) => setHolidayDate(e.target.value)}
+                required
               />
-              <span className="muted-text">
-                Columns: teacher_email, day_of_week (1-5), period_number (1-11),
-                grade, section, subject, is_instructional (1 or 0)
-              </span>
             </div>
 
-            <div className="button-row">
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={isUploading || isPasting}
-              >
-                {isUploading ? "Importing..." : "Upload & Import CSV"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={handleDownloadSample}
-                disabled={isUploading || isPasting}
-              >
-                Download Sample CSV
-              </button>
-            </div>
-          </form>
-
-          <div
-            style={{
-              marginTop: "1.25rem",
-              paddingTop: "1rem",
-              borderTop: "1px solid var(--border)",
-            }}
-          >
             <div className="form-field">
-              <label className="form-label" htmlFor="timetable-paste-input">
-                Smart Paste (TSV / CSV from Excel)
+              <label className="form-label" htmlFor="holiday-desc-input">
+                Description
               </label>
-              <textarea
-                id="timetable-paste-input"
+              <input
+                id="holiday-desc-input"
+                type="text"
                 className="form-input"
-                rows={4}
-                value={pasteText}
-                onChange={(e) => {
-                  setPasteText(e.target.value);
-                  setUploadError("");
-                  setUploadSuccess("");
-                }}
-                placeholder="Paste tab-separated or comma-separated rows with header row..."
+                value={holidayDesc}
+                onChange={(e) => setHolidayDesc(e.target.value)}
+                placeholder="e.g., Founder's Day"
+                maxLength={100}
               />
             </div>
-            <div style={{ marginTop: "0.65rem" }}>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={isPasting || isUploading || !pasteText.trim()}
-                onClick={async () => {
-                  setUploadError("");
-                  setUploadSuccess("");
-                  setIsPasting(true);
-                  try {
-                    const res = await importMasterTimetableText(pasteText);
-                    setUploadSuccess(
-                      res.message || `Imported ${res.imported_count} slots.`
-                    );
-                    setPasteText("");
-                    await loadMasterTimetable();
-                    await loadOptions();
-                    await loadWeeklyGrid();
-                  } catch (err) {
-                    setUploadError(
-                      err.message || "Failed to import pasted timetable data."
-                    );
-                  } finally {
-                    setIsPasting(false);
-                  }
-                }}
-              >
-                {isPasting ? "Importing..." : "Import Pasted Data"}
-              </button>
-            </div>
+
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={isSavingHoliday}
+            >
+              {isSavingHoliday ? "Saving..." : "Add Holiday"}
+            </button>
           </div>
-        </section>
+        </form>
 
-        {/* Holiday Manager */}
-        <section className="card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Holiday &amp; No-School Dates</h2>
-              <p className="card-subtitle">
-                Declared holidays block leave intake and show as non-school days.
-              </p>
-            </div>
-          </div>
-
-          <form className="form-stack" onSubmit={handleAddHoliday}>
-            {holidayError && (
-              <div className="alert-error" role="alert">
-                {holidayError}
-              </div>
-            )}
-            {holidaySuccess && (
-              <div className="alert-success" role="status">
-                {holidaySuccess}
-              </div>
-            )}
-
-            <div className="inline-form-row">
-              <div className="form-field">
-                <label className="form-label" htmlFor="holiday-date-input">
-                  Holiday Date
-                </label>
-                <input
-                  id="holiday-date-input"
-                  type="date"
-                  className="form-input"
-                  value={holidayDate}
-                  onChange={(e) => setHolidayDate(e.target.value)}
-                  required
-                />
-              </div>
-
-              <div className="form-field">
-                <label className="form-label" htmlFor="holiday-desc-input">
-                  Description
-                </label>
-                <input
-                  id="holiday-desc-input"
-                  type="text"
-                  className="form-input"
-                  value={holidayDesc}
-                  onChange={(e) => setHolidayDesc(e.target.value)}
-                  placeholder="e.g., Founder's Day"
-                  maxLength={100}
-                />
-              </div>
-
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={isSavingHoliday}
-              >
-                {isSavingHoliday ? "Saving..." : "Add Holiday"}
-              </button>
-            </div>
-          </form>
-
-          <div style={{ marginTop: "1.25rem" }}>
-            {isLoadingHolidays ? (
-              <p className="muted-text">Loading holidays...</p>
-            ) : holidays.length === 0 ? (
-              <div className="empty-state">No holidays declared yet.</div>
-            ) : (
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Date</th>
-                      <th>Description</th>
-                      <th>Action</th>
+        <div style={{ marginTop: "1.25rem" }}>
+          {isLoadingHolidays ? (
+            <p className="muted-text">Loading holidays...</p>
+          ) : holidays.length === 0 ? (
+            <div className="empty-state">No holidays declared yet.</div>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Description</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {holidays.map((holiday) => (
+                    <tr key={holiday.holiday_date}>
+                      <td>{holiday.holiday_date}</td>
+                      <td>{holiday.description || "Declared Holiday"}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-danger-outline"
+                          onClick={() =>
+                            handleDeleteHoliday(holiday.holiday_date)
+                          }
+                        >
+                          Delete
+                        </button>
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {holidays.map((holiday) => (
-                      <tr key={holiday.holiday_date}>
-                        <td>{holiday.holiday_date}</td>
-                        <td>{holiday.description || "Declared Holiday"}</td>
-                        <td>
-                          <button
-                            type="button"
-                            className="btn btn-danger-outline"
-                            onClick={() =>
-                              handleDeleteHoliday(holiday.holiday_date)
-                            }
-                          >
-                            Delete
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </section>
-      </div>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </section>
 
-      {/* Working Saturdays Manager */}
+      {/* 2. Working Saturdays Manager */}
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Working Saturdays Manager</h2>
+            <h2 className="card-title">Working Saturdays</h2>
             <p className="card-subtitle">
               Configure Working Saturdays as Regular (all faculty, P1–P11) or
               Special CEP-Only (CEP faculty &amp; sections only, ends 03:10 PM).
@@ -834,82 +584,351 @@ export default function TimetableSetupPage() {
         </div>
       </section>
 
-      {/* Master Timetable Preview */}
+      {/* Interactive Master Timetable Grid */}
       <section className="card">
         <div className="card-header">
+          <div>
+            <h2 className="card-title">Interactive Master Timetable Grid</h2>
+            <p className="card-subtitle">
+              Inspect weekly schedules by teacher or class with live holiday,
+              leave, and substitution overlays.
+            </p>
+          </div>
+
+          <div className="filter-tabs" role="tablist" aria-label="Grid filter mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={filterMode === "teacher"}
+              className={`nav-tab ${filterMode === "teacher" ? "active" : ""}`}
+              onClick={() => setFilterMode("teacher")}
+            >
+              View by Teacher
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={filterMode === "class"}
+              className={`nav-tab ${filterMode === "class" ? "active" : ""}`}
+              onClick={() => setFilterMode("class")}
+            >
+              View by Class
+            </button>
+          </div>
+        </div>
+
+        <div className="inline-form-row" style={{ marginBottom: "1.25rem" }}>
+          <div className="form-field" style={{ maxWidth: "200px" }}>
+            <label className="form-label" htmlFor="admin-grid-date">
+              Week Date
+            </label>
+            <input
+              id="admin-grid-date"
+              type="date"
+              className="form-input"
+              value={gridDate}
+              onChange={(e) => setGridDate(e.target.value)}
+            />
+          </div>
+
+          {filterMode === "teacher" ? (
+            <div className="form-field">
+              <label className="form-label" htmlFor="admin-grid-teacher">
+                Teacher
+              </label>
+              <select
+                id="admin-grid-teacher"
+                className="form-input"
+                value={selectedTeacherId}
+                onChange={(e) => setSelectedTeacherId(e.target.value)}
+              >
+                {options.teachers.length === 0 ? (
+                  <option value="">No teachers found</option>
+                ) : (
+                  options.teachers.map((t) => (
+                    <option key={t.id} value={String(t.id)}>
+                      {t.full_name} ({t.email})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          ) : (
+            <>
+              <div className="form-field">
+                <label className="form-label" htmlFor="admin-grid-grade">
+                  Grade
+                </label>
+                <select
+                  id="admin-grid-grade"
+                  className="form-input"
+                  value={selectedGrade}
+                  onChange={(e) => setSelectedGrade(e.target.value)}
+                >
+                  {options.grades.length === 0 ? (
+                    <option value="">No grades</option>
+                  ) : (
+                    options.grades.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              <div className="form-field">
+                <label className="form-label" htmlFor="admin-grid-section">
+                  Section
+                </label>
+                <select
+                  id="admin-grid-section"
+                  className="form-input"
+                  value={selectedSection}
+                  onChange={(e) => setSelectedSection(e.target.value)}
+                >
+                  {options.sections.length === 0 ? (
+                    <option value="">No sections</option>
+                  ) : (
+                    options.sections.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+            </>
+          )}
+        </div>
+
+        <WeeklyTimetableGrid
+          weeklyData={weeklyData}
+          isLoading={isLoadingWeekly}
+          error={weeklyError}
+          onPrevWeek={() => setGridDate((d) => shiftIsoDate(d, -7))}
+          onThisWeek={() => setGridDate(getDefaultWeekdayDate())}
+          onNextWeek={() => setGridDate((d) => shiftIsoDate(d, 7))}
+        />
+      </section>
+
+      {/* 3. Master Timetable CSV Import / Smart Paste */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Master Timetable CSV Import</h2>
+            <p className="card-subtitle">
+              Upload a CSV or paste Excel rows to validate and replace all
+              master timetable slots.
+            </p>
+          </div>
+        </div>
+
+        <form className="form-stack" onSubmit={handleCsvUpload}>
+          {uploadError && (
+            <div className="alert-error" role="alert">
+              {uploadError}
+            </div>
+          )}
+          {uploadSuccess && (
+            <div className="alert-success" role="status">
+              {uploadSuccess}
+            </div>
+          )}
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="timetable-csv-input">
+              Timetable CSV File
+            </label>
+            <input
+              ref={fileInputRef}
+              id="timetable-csv-input"
+              type="file"
+              accept=".csv,text/csv"
+              className="form-input"
+              onChange={(e) => {
+                setSelectedFile(e.target.files?.[0] || null);
+                setUploadError("");
+                setUploadSuccess("");
+              }}
+            />
+            <span className="muted-text">
+              Columns: teacher_email, day_of_week (1-5), period_number (1-11),
+              grade, section, subject, is_instructional (1 or 0)
+            </span>
+          </div>
+
+          <div className="button-row">
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={isUploading || isPasting}
+            >
+              {isUploading ? "Importing..." : "Upload & Import CSV"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={handleDownloadSample}
+              disabled={isUploading || isPasting}
+            >
+              Download Sample CSV
+            </button>
+          </div>
+        </form>
+
+        <div
+          style={{
+            marginTop: "1.25rem",
+            paddingTop: "1rem",
+            borderTop: "1px solid var(--border)",
+          }}
+        >
+          <div className="form-field">
+            <label className="form-label" htmlFor="timetable-paste-input">
+              Smart Paste (TSV / CSV from Excel)
+            </label>
+            <textarea
+              id="timetable-paste-input"
+              className="form-input"
+              rows={4}
+              value={pasteText}
+              onChange={(e) => {
+                setPasteText(e.target.value);
+                setUploadError("");
+                setUploadSuccess("");
+              }}
+              placeholder="Paste tab-separated or comma-separated rows with header row..."
+            />
+          </div>
+          <div style={{ marginTop: "0.65rem" }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={isPasting || isUploading || !pasteText.trim()}
+              onClick={async () => {
+                setUploadError("");
+                setUploadSuccess("");
+                setIsPasting(true);
+                try {
+                  const res = await importMasterTimetableText(pasteText);
+                  setUploadSuccess(
+                    res.message || `Imported ${res.imported_count} slots.`
+                  );
+                  setPasteText("");
+                  await loadMasterTimetable();
+                  await loadOptions();
+                  await loadWeeklyGrid();
+                } catch (err) {
+                  setUploadError(
+                    err.message || "Failed to import pasted timetable data."
+                  );
+                } finally {
+                  setIsPasting(false);
+                }
+              }}
+            >
+              {isPasting ? "Importing..." : "Import Pasted Data"}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Master Timetable Preview (Collapsed by Default) */}
+      <section className="card">
+        <div className="card-header" style={{ marginBottom: showPreview ? "1rem" : 0 }}>
           <div>
             <h2 className="card-title">Master Timetable Preview</h2>
             <p className="card-subtitle">
               Currently stored baseline schedule ({slots.length} slots)
             </p>
           </div>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            aria-expanded={showPreview}
+            onClick={() => setShowPreview((prev) => !prev)}
+          >
+            {showPreview ? "Hide Preview" : "Show Preview"}
+          </button>
         </div>
 
-        {slotsError && (
-          <div className="alert-error" role="alert">
-            {slotsError}
-          </div>
-        )}
+        {showPreview && (
+          <>
+            {slotsError && (
+              <div className="alert-error" role="alert">
+                {slotsError}
+              </div>
+            )}
 
-        {isLoadingSlots ? (
-          <p className="muted-text">Loading master timetable...</p>
-        ) : slots.length === 0 ? (
-          <div className="empty-state">
-            No master timetable slots found. Upload a CSV above to get started.
-          </div>
-        ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Day</th>
-                  <th>Period</th>
-                  <th>Teacher</th>
-                  <th>Class / Section</th>
-                  <th>Subject</th>
-                  <th>Type</th>
-                </tr>
-              </thead>
-              <tbody>
-                {slots.map((slot) => {
-                  const pInfo = getPeriodInfo(slot.period_number);
-                  return (
-                    <tr key={slot.id}>
-                      <td>{DAY_NAMES[slot.day_of_week] || slot.day_of_week}</td>
-                      <td>
-                        <strong>Period {slot.period_number}</strong>{" "}
-                        {(pInfo.isCep || slot.is_cep === 1) && (
-                          <span className="badge badge-cep">CEP</span>
-                        )}
-                        <span className="period-time-sub">{pInfo.time}</span>
-                      </td>
-                      <td>
-                        {slot.teacher_name}{" "}
-                        <span className="muted-text">({slot.teacher_email})</span>
-                      </td>
-                      <td>
-                        {slot.grade} - {slot.section}
-                      </td>
-                      <td>{slot.subject}</td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            slot.is_instructional
-                              ? "badge-instructional"
-                              : "badge-non-instructional"
-                          }`}
-                        >
-                          {slot.is_instructional
-                            ? "Instructional"
-                            : "Non-Instructional"}
-                        </span>
-                      </td>
+            {isLoadingSlots ? (
+              <p className="muted-text">Loading master timetable...</p>
+            ) : slots.length === 0 ? (
+              <div className="empty-state">
+                No master timetable slots found. Upload a CSV above to get
+                started.
+              </div>
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Day</th>
+                      <th>Period</th>
+                      <th>Teacher</th>
+                      <th>Class / Section</th>
+                      <th>Subject</th>
+                      <th>Type</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                  </thead>
+                  <tbody>
+                    {slots.map((slot) => {
+                      const pInfo = getPeriodInfo(slot.period_number);
+                      return (
+                        <tr key={slot.id}>
+                          <td>
+                            {DAY_NAMES[slot.day_of_week] || slot.day_of_week}
+                          </td>
+                          <td>
+                            <strong>Period {slot.period_number}</strong>{" "}
+                            {(pInfo.isCep || slot.is_cep === 1) && (
+                              <span className="badge badge-cep">CEP</span>
+                            )}
+                            <span className="period-time-sub">
+                              {pInfo.time}
+                            </span>
+                          </td>
+                          <td>
+                            {slot.teacher_name}{" "}
+                            <span className="muted-text">
+                              ({slot.teacher_email})
+                            </span>
+                          </td>
+                          <td>
+                            {slot.grade} - {slot.section}
+                          </td>
+                          <td>{slot.subject}</td>
+                          <td>
+                            <span
+                              className={`badge ${
+                                slot.is_instructional
+                                  ? "badge-instructional"
+                                  : "badge-non-instructional"
+                              }`}
+                            >
+                              {slot.is_instructional
+                                ? "Instructional"
+                                : "Non-Instructional"}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
         )}
       </section>
     </div>

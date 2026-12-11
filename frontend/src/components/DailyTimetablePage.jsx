@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import {
   acknowledgeSubstitution,
   getDailyTimetable,
   getMySubstitutions,
   getWeeklyTimetable,
 } from "../api";
-import { getPeriodInfo } from "../constants/schedule";
+import { BREAK_AFTER_PERIOD, getPeriodInfo } from "../constants/schedule";
 import WeeklyTimetableGrid from "./WeeklyTimetableGrid";
 
 function toLocalIsoDate(dateObj) {
@@ -34,7 +34,11 @@ function shiftIsoDate(isoDate, deltaDays) {
 }
 
 export default function DailyTimetablePage() {
-  const [viewMode, setViewMode] = useState("weekly");
+  const [viewMode, setViewMode] = useState(() =>
+    typeof window !== "undefined" && window.innerWidth <= 768
+      ? "daily"
+      : "weekly"
+  );
   const [selectedDate, setSelectedDate] = useState(getDefaultWeekdayDate);
 
   const [weeklyData, setWeeklyData] = useState(null);
@@ -186,71 +190,121 @@ export default function DailyTimetablePage() {
             You have no assigned substitution duties.
           </div>
         ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Period</th>
-                  <th>Class / Section</th>
-                  <th>Subject</th>
-                  <th>Absent Teacher</th>
-                  <th>Status</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {mySubs.map((sub) => {
-                  const isAcked = sub.status === "ACKNOWLEDGED";
-                  const pInfo = getPeriodInfo(sub.period_number);
-                  return (
-                    <tr key={sub.id}>
-                      <td>
-                        <strong>{sub.sub_date}</strong>
-                      </td>
-                      <td>
-                        <strong>Period {sub.period_number}</strong>{" "}
+          <>
+            <div className="table-wrap daily-desktop-table">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Period</th>
+                    <th>Class / Section</th>
+                    <th>Subject</th>
+                    <th>Absent Teacher</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {mySubs.map((sub) => {
+                    const isAcked = sub.status === "ACKNOWLEDGED";
+                    const pInfo = getPeriodInfo(sub.period_number);
+                    return (
+                      <tr key={sub.id}>
+                        <td>
+                          <strong>{sub.sub_date}</strong>
+                        </td>
+                        <td>
+                          <strong>Period {sub.period_number}</strong>{" "}
+                          {pInfo.isCep && (
+                            <span className="badge badge-cep">CEP</span>
+                          )}
+                          <span className="period-time-sub">{pInfo.time}</span>
+                        </td>
+                        <td>
+                          {sub.grade} - {sub.section}
+                        </td>
+                        <td>{sub.subject}</td>
+                        <td>{sub.absent_teacher_name}</td>
+                        <td>
+                          <span
+                            className={`badge ${
+                              isAcked ? "badge-approved" : "badge-pending"
+                            }`}
+                          >
+                            {sub.status}
+                          </span>
+                        </td>
+                        <td>
+                          {isAcked ? (
+                            <span className="muted-text">Acknowledged</span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              disabled={ackingId === sub.id}
+                              onClick={() => handleAcknowledge(sub.id)}
+                            >
+                              {ackingId === sub.id
+                                ? "Saving..."
+                                : "Acknowledge"}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="mobile-card-list">
+              {mySubs.map((sub) => {
+                const isAcked = sub.status === "ACKNOWLEDGED";
+                const pInfo = getPeriodInfo(sub.period_number);
+                return (
+                  <div key={`m-${sub.id}`} className="mobile-period-card">
+                    <div className="mobile-period-card-top">
+                      <div>
+                        <strong>
+                          {sub.sub_date} · Period {sub.period_number}
+                        </strong>{" "}
                         {pInfo.isCep && (
                           <span className="badge badge-cep">CEP</span>
                         )}
-                        <span className="period-time-sub">{pInfo.time}</span>
-                      </td>
-                      <td>
+                        <div className="period-time-sub">{pInfo.time}</div>
+                      </div>
+                      <span
+                        className={`badge ${
+                          isAcked ? "badge-approved" : "badge-pending"
+                        }`}
+                      >
+                        {isAcked ? "Acknowledged ✓" : sub.status}
+                      </span>
+                    </div>
+                    <div className="mobile-period-card-body">
+                      <strong>
                         {sub.grade} - {sub.section}
-                      </td>
-                      <td>{sub.subject}</td>
-                      <td>{sub.absent_teacher_name}</td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            isAcked ? "badge-approved" : "badge-pending"
-                          }`}
-                        >
-                          {sub.status}
-                        </span>
-                      </td>
-                      <td>
-                        {isAcked ? (
-                          <span className="muted-text">Acknowledged</span>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            disabled={ackingId === sub.id}
-                            onClick={() => handleAcknowledge(sub.id)}
-                          >
-                            {ackingId === sub.id
-                              ? "Saving..."
-                              : "Acknowledge"}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                      </strong>{" "}
+                      · {sub.subject}
+                      <div className="muted-text" style={{ marginTop: "0.2rem" }}>
+                        Covering for {sub.absent_teacher_name}
+                      </div>
+                    </div>
+                    {!isAcked && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-full mobile-ack-btn"
+                        disabled={ackingId === sub.id}
+                        onClick={() => handleAcknowledge(sub.id)}
+                      >
+                        {ackingId === sub.id ? "Saving..." : "Acknowledge Duty"}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
         )}
       </section>
 
@@ -264,44 +318,63 @@ export default function DailyTimetablePage() {
           </p>
         </div>
 
-        <div className="button-row">
-          <div className="filter-tabs" role="tablist" aria-label="View mode">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === "weekly"}
-              className={`nav-tab ${viewMode === "weekly" ? "active" : ""}`}
-              onClick={() => setViewMode("weekly")}
-            >
-              Weekly Interactive Grid
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === "daily"}
-              className={`nav-tab ${viewMode === "daily" ? "active" : ""}`}
-              onClick={() => setViewMode("daily")}
-            >
-              Single Day List
-            </button>
-          </div>
-
-          {viewMode === "daily" && (
-            <div className="form-field" style={{ minWidth: "170px" }}>
-              <label className="form-label" htmlFor="daily-timetable-date">
-                Select Date
-              </label>
-              <input
-                id="daily-timetable-date"
-                type="date"
-                className="form-input"
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-              />
-            </div>
-          )}
+        <div className="filter-tabs" role="tablist" aria-label="View mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "weekly"}
+            className={`nav-tab ${viewMode === "weekly" ? "active" : ""}`}
+            onClick={() => setViewMode("weekly")}
+          >
+            Weekly Interactive Grid
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "daily"}
+            className={`nav-tab ${viewMode === "daily" ? "active" : ""}`}
+            onClick={() => setViewMode("daily")}
+          >
+            Single Day List
+          </button>
         </div>
       </div>
+
+      {viewMode === "daily" && (
+        <div className="daily-date-bar">
+          <div className="daily-date-controls">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setSelectedDate((d) => shiftIsoDate(d, -1))}
+            >
+              &lt; Prev
+            </button>
+            <input
+              id="daily-timetable-date"
+              type="date"
+              className="form-input"
+              aria-label="Select Date"
+              value={selectedDate}
+              onChange={(e) => setSelectedDate(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setSelectedDate(getDefaultWeekdayDate())}
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setSelectedDate((d) => shiftIsoDate(d, 1))}
+            >
+              Next &gt;
+            </button>
+          </div>
+        </div>
+      )}
 
       {viewMode === "weekly" ? (
         <WeeklyTimetableGrid
@@ -325,9 +398,31 @@ export default function DailyTimetablePage() {
               Loading timetable for {selectedDate}...
             </p>
           ) : schedule?.is_holiday ? (
-            <div className="alert-warning" role="status">
-              <strong>No School Day ({schedule.date}):</strong>{" "}
-              {schedule.reason}
+            <div className="empty-state" role="status">
+              {schedule.reason?.includes("Non-CEP Faculty Off") ? (
+                <>
+                  <strong>Non-CEP Faculty Off (Special CEP-Only Saturday)</strong>
+                  <div className="muted-text" style={{ marginTop: "0.35rem" }}>
+                    Only CEP-qualified faculty and CEP sections are scheduled on{" "}
+                    {schedule.date}.
+                  </div>
+                </>
+              ) : schedule.reason?.includes("Weekend") ||
+                schedule.reason?.includes("Non-working Saturday") ? (
+                <>
+                  <strong>Unconfigured Weekend ({schedule.date})</strong>
+                  <div className="muted-text" style={{ marginTop: "0.35rem" }}>
+                    {schedule.reason} — No classes or substitutions scheduled.
+                  </div>
+                </>
+              ) : (
+                <>
+                  <strong>Declared Holiday ({schedule.date})</strong>
+                  <div className="muted-text" style={{ marginTop: "0.35rem" }}>
+                    {schedule.reason || "No school scheduled on this date."}
+                  </div>
+                </>
+              )}
             </div>
           ) : !schedule?.slots || schedule.slots.length === 0 ? (
             <div className="empty-state">
@@ -345,7 +440,7 @@ export default function DailyTimetablePage() {
                   Faculty &amp; Sections Only (Ends 03:10 PM).
                 </div>
               )}
-              <div className="table-wrap">
+              <div className="table-wrap daily-desktop-table">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -356,14 +451,25 @@ export default function DailyTimetablePage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {schedule.slots.map((slot) => {
+                  {schedule.slots.map((slot, idx) => {
                     const isSub = Boolean(slot.is_substitution);
                     const isOnLeave = slot.status === "ON_LEAVE";
                     const pInfo = getPeriodInfo(slot.period_number);
+                    const nextSlot = schedule.slots[idx + 1];
+                    const crossedBreaks = Object.entries(BREAK_AFTER_PERIOD)
+                      .filter(([pNum]) => {
+                        const brk = Number(pNum);
+                        return (
+                          slot.period_number <= brk &&
+                          nextSlot &&
+                          nextSlot.period_number > brk
+                        );
+                      })
+                      .map(([, label]) => label);
 
                     return (
+                      <Fragment key={slot.id}>
                       <tr
-                        key={slot.id}
                         className={isOnLeave ? "row-uncovered" : undefined}
                       >
                         <td>
@@ -408,10 +514,134 @@ export default function DailyTimetablePage() {
                           )}
                         </td>
                       </tr>
+                      {crossedBreaks.map((brkLabel) => (
+                        <tr key={`${slot.id}-${brkLabel}`} className="break-divider-row">
+                          <td colSpan={4}>{brkLabel}</td>
+                        </tr>
+                      ))}
+                      </Fragment>
                     );
                   })}
                 </tbody>
               </table>
+            </div>
+
+            <div className="mobile-card-list">
+              {schedule.slots.map((slot, idx) => {
+                const isSub = Boolean(slot.is_substitution);
+                const isOnLeave = slot.status === "ON_LEAVE";
+                const pInfo = getPeriodInfo(slot.period_number);
+                const nextSlot = schedule.slots[idx + 1];
+                const crossedBreaks = Object.entries(BREAK_AFTER_PERIOD)
+                  .filter(([pNum]) => {
+                    const brk = Number(pNum);
+                    return (
+                      slot.period_number <= brk &&
+                      nextSlot &&
+                      nextSlot.period_number > brk
+                    );
+                  })
+                  .map(([, label]) => label);
+
+                const matchingSub = isSub
+                  ? mySubs.find(
+                      (s) =>
+                        s.sub_date === selectedDate &&
+                        s.period_number === slot.period_number
+                    )
+                  : null;
+                const isAcked = matchingSub?.status === "ACKNOWLEDGED";
+
+                return (
+                  <Fragment key={`m-slot-${slot.id}`}>
+                    <div
+                      className={`mobile-period-card ${
+                        isSub
+                          ? "mobile-period-card-sub"
+                          : isOnLeave
+                          ? "mobile-period-card-leave"
+                          : ""
+                      }`}
+                    >
+                      <div className="mobile-period-card-top">
+                        <div>
+                          <strong>Period {slot.period_number}</strong>{" "}
+                          {pInfo.isCep && (
+                            <span className="badge badge-cep">CEP</span>
+                          )}
+                          <div className="period-time-sub">{pInfo.time}</div>
+                        </div>
+                        {isSub ? (
+                          <span className="badge badge-published">
+                            SUBSTITUTION
+                          </span>
+                        ) : isOnLeave ? (
+                          <span className="badge badge-rejected">ON LEAVE</span>
+                        ) : (
+                          <span
+                            className={`badge ${
+                              slot.is_instructional
+                                ? "badge-instructional"
+                                : "badge-non-instructional"
+                            }`}
+                          >
+                            {slot.is_instructional
+                              ? "Instructional"
+                              : "Non-Instructional"}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="mobile-period-card-body">
+                        <strong>
+                          {slot.grade} - {slot.section}
+                        </strong>{" "}
+                        · {slot.subject}
+                        {isSub && (
+                          <div className="muted-text" style={{ marginTop: "0.2rem" }}>
+                            Covering for {slot.absent_teacher_name}
+                          </div>
+                        )}
+                        {isOnLeave && slot.substitute_teacher_name && (
+                          <div className="muted-text" style={{ marginTop: "0.2rem" }}>
+                            Covered by {slot.substitute_teacher_name}
+                          </div>
+                        )}
+                      </div>
+
+                      {isSub && matchingSub && (
+                        isAcked ? (
+                          <div className="mobile-ack-done">
+                            <span className="badge badge-approved">
+                              Acknowledged ✓
+                            </span>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-full mobile-ack-btn"
+                            disabled={ackingId === matchingSub.id}
+                            onClick={() => handleAcknowledge(matchingSub.id)}
+                          >
+                            {ackingId === matchingSub.id
+                              ? "Saving..."
+                              : "Acknowledge Duty"}
+                          </button>
+                        )
+                      )}
+                    </div>
+
+                    {crossedBreaks.map((brkLabel) => (
+                      <div
+                        key={`m-${slot.id}-${brkLabel}`}
+                        className="mobile-break-banner"
+                      >
+                        {brkLabel}
+                      </div>
+                    ))}
+                  </Fragment>
+                );
+              })}
             </div>
             </>
           )}

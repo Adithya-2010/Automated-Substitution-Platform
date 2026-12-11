@@ -24,6 +24,10 @@ function getLeaveStatusBadgeClass(status) {
   return "badge-pending";
 }
 
+function getLeaveFilterLabel(option) {
+  return option === "AUTO_ACTIVE" ? "UNPLANNED" : option;
+}
+
 function getClassStatusBadgeClass(status) {
   return status === "OPEN" ? "badge-approved" : "badge-non-instructional";
 }
@@ -189,7 +193,7 @@ export default function AdminLeaveApprovalPage() {
               }
             }}
           >
-            {option}
+            {getLeaveFilterLabel(option)}
           </button>
         ))}
       </div>
@@ -215,7 +219,7 @@ export default function AdminLeaveApprovalPage() {
       ) : items.length === 0 ? (
         <div className="empty-state">
           No {activeQueue === "leaves" ? "leave" : "class"} requests found for
-          filter: <strong>{currentFilter}</strong>.
+          filter: <strong>{getLeaveFilterLabel(currentFilter)}</strong>.
         </div>
       ) : (
         <div className="leave-card-list">
@@ -268,7 +272,7 @@ export default function AdminLeaveApprovalPage() {
                       )}`}
                     >
                       {item.status === "AUTO_ACTIVE"
-                        ? "AUTO-ACTIVE"
+                        ? "UNPLANNED"
                         : item.status}
                     </span>
                   </div>

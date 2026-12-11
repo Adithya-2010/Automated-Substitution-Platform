@@ -17,7 +17,7 @@ function getStatusBadgeClass(status) {
 
 function getStatusLabel(item) {
   if (item.status === "AUTO_ACTIVE" || item.is_unplanned === 1) {
-    return "UNPLANNED (AUTO-ACTIVE)";
+    return "UNPLANNED";
   }
   return item.status;
 }

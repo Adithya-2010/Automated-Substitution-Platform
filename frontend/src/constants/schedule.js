@@ -12,6 +12,12 @@ export const PERIOD_SCHEDULE = [
   { periodNumber: 11, label: "P11", time: "04:00 - 04:40", isCep: true },
 ];
 
+export const BREAK_AFTER_PERIOD = {
+  3: "Morning Break: 10:30 – 10:40",
+  7: "Lunch Break: 01:20 – 01:50",
+  9: "Afternoon Break: 03:10 – 03:20",
+};
+
 export function getPeriodInfo(periodNumber) {
   return (
     PERIOD_SCHEDULE.find((p) => p.periodNumber === Number(periodNumber)) || {

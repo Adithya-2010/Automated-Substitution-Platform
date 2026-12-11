@@ -57,9 +57,21 @@ export async function apiRequest(path, options = {}) {
   }
 
   if (!response.ok) {
-    const message =
-      (data && typeof data.detail === "string" && data.detail) ||
-      `Request failed (${response.status})`;
+    let message = `Request failed (${response.status})`;
+    if (data && typeof data.detail === "string" && data.detail.trim()) {
+      message = data.detail;
+    } else if (data && Array.isArray(data.detail) && data.detail.length > 0) {
+      message = data.detail
+        .map((item) => {
+          if (typeof item === "string") return item;
+          const field = Array.isArray(item.loc)
+            ? item.loc.filter((p) => p !== "body").join(".")
+            : "";
+          return field ? `${field}: ${item.msg}` : item.msg;
+        })
+        .filter(Boolean)
+        .join("; ");
+    }
     const error = new Error(message);
     error.status = response.status;
     error.data = data;
