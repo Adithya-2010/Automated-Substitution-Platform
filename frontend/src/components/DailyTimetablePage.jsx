@@ -5,25 +5,16 @@ import {
   getMySubstitutions,
   getWeeklyTimetable,
 } from "../api";
-import { BREAK_AFTER_PERIOD, getPeriodInfo } from "../constants/schedule";
+import {
+  BREAK_AFTER_PERIOD,
+  getMondayOfCurrentWeek,
+  getPeriodInfo,
+  toLocalIsoDate,
+} from "../constants/schedule";
 import WeeklyTimetableGrid from "./WeeklyTimetableGrid";
 
-function toLocalIsoDate(dateObj) {
-  const year = dateObj.getFullYear();
-  const month = String(dateObj.getMonth() + 1).padStart(2, "0");
-  const day = String(dateObj.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function getDefaultWeekdayDate() {
-  const d = new Date();
-  const day = d.getDay(); // 0=Sun, 6=Sat
-  if (day === 6) {
-    d.setDate(d.getDate() + 2);
-  } else if (day === 0) {
-    d.setDate(d.getDate() + 1);
-  }
-  return toLocalIsoDate(d);
+function getTodayIsoDate() {
+  return toLocalIsoDate(new Date());
 }
 
 function shiftIsoDate(isoDate, deltaDays) {
@@ -39,7 +30,7 @@ export default function DailyTimetablePage() {
       ? "daily"
       : "weekly"
   );
-  const [selectedDate, setSelectedDate] = useState(getDefaultWeekdayDate);
+  const [selectedDate, setSelectedDate] = useState(getTodayIsoDate);
 
   const [weeklyData, setWeeklyData] = useState(null);
   const [isLoadingWeekly, setIsLoadingWeekly] = useState(true);
@@ -361,7 +352,7 @@ export default function DailyTimetablePage() {
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => setSelectedDate(getDefaultWeekdayDate())}
+              onClick={() => setSelectedDate(getTodayIsoDate())}
             >
               Today
             </button>
@@ -382,7 +373,7 @@ export default function DailyTimetablePage() {
           isLoading={isLoadingWeekly}
           error={weeklyError}
           onPrevWeek={() => setSelectedDate((d) => shiftIsoDate(d, -7))}
-          onThisWeek={() => setSelectedDate(getDefaultWeekdayDate())}
+          onThisWeek={() => setSelectedDate(getMondayOfCurrentWeek())}
           onNextWeek={() => setSelectedDate((d) => shiftIsoDate(d, 7))}
         />
       ) : (

@@ -6,21 +6,15 @@ import {
   getAllLeaves,
   reviewLeaveRequest,
 } from "../api";
+import { formatLeavePeriodRange } from "../constants/schedule";
 
 const LEAVE_FILTERS = ["PENDING", "AUTO_ACTIVE", "APPROVED", "REJECTED", "ALL"];
 const CLASS_REQUEST_FILTERS = ["OPEN", "CLOSED", "ALL"];
 
-const LEAVE_TYPE_LABELS = {
-  FULL_DAY: "Full Day",
-  HALF_DAY_MORNING: "Half Day (Morning)",
-  HALF_DAY_AFTERNOON: "Half Day (Afternoon)",
-  PLANNED: "Full Day",
-};
-
 function getLeaveStatusBadgeClass(status) {
   if (status === "APPROVED") return "badge-approved";
   if (status === "AUTO_ACTIVE") return "badge-instructional";
-  if (status === "REJECTED") return "badge-rejected";
+  if (status === "REJECTED" || status === "SUPERSEDED") return "badge-rejected";
   return "badge-pending";
 }
 
@@ -259,10 +253,13 @@ export default function AdminLeaveApprovalPage() {
                         className="muted-text"
                         style={{ marginTop: "0.2rem" }}
                       >
-                        Date: <strong>{item.leave_date}</strong> · Type:{" "}
+                        Date: <strong>{item.leave_date}</strong> · Coverage:{" "}
                         <strong>
-                          {LEAVE_TYPE_LABELS[item.leave_type] ||
-                            item.leave_type}
+                          {formatLeavePeriodRange(
+                            item.leave_type,
+                            item.start_period,
+                            item.end_period
+                          )}
                         </strong>
                       </div>
                     </div>

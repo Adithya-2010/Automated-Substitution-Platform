@@ -28,3 +28,52 @@ export function getPeriodInfo(periodNumber) {
     }
   );
 }
+
+export function toLocalIsoDate(dateObj) {
+  const year = dateObj.getFullYear();
+  const month = String(dateObj.getMonth() + 1).padStart(2, "0");
+  const day = String(dateObj.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+export function getMondayOfCurrentWeek(baseDate = new Date()) {
+  const d = new Date(
+    baseDate.getFullYear(),
+    baseDate.getMonth(),
+    baseDate.getDate()
+  );
+  const day = d.getDay(); // 0=Sun, 1=Mon, ..., 6=Sat
+  const diffToMonday = day === 0 ? -6 : 1 - day;
+  d.setDate(d.getDate() + diffToMonday);
+  return toLocalIsoDate(d);
+}
+
+export function formatLeavePeriodRange(leaveType, startPeriod, endPeriod) {
+  let sp = startPeriod;
+  let ep = endPeriod;
+  if (sp == null || ep == null) {
+    if (leaveType === "HALF_DAY_MORNING") {
+      sp = 1;
+      ep = 5;
+    } else if (leaveType === "HALF_DAY_AFTERNOON") {
+      sp = 6;
+      ep = 11;
+    } else {
+      sp = 1;
+      ep = 11;
+    }
+  }
+  if (
+    leaveType === "FULL_DAY" ||
+    leaveType === "PLANNED" ||
+    (Number(sp) === 1 && Number(ep) === 11)
+  ) {
+    return "Full Day (All Periods: P1 – P11)";
+  }
+  const startInfo = getPeriodInfo(sp);
+  const endInfo = getPeriodInfo(ep);
+  const startTime = startInfo.time ? startInfo.time.split(" - ")[0] : "";
+  const endTime = endInfo.time ? endInfo.time.split(" - ")[1] : "";
+  const timeRange = startTime && endTime ? ` (${startTime} – ${endTime})` : "";
+  return `Periods P${sp} – P${ep}${timeRange}`;
+}

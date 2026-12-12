@@ -1,17 +1,14 @@
 import { useEffect, useState } from "react";
 import { createLeaveRequest, createUnplannedLeave, getMyLeaves } from "../api";
-
-const LEAVE_TYPE_LABELS = {
-  FULL_DAY: "Full Day",
-  HALF_DAY_MORNING: "Half Day (Morning)",
-  HALF_DAY_AFTERNOON: "Half Day (Afternoon)",
-  PLANNED: "Full Day",
-};
+import {
+  formatLeavePeriodRange,
+  PERIOD_SCHEDULE,
+} from "../constants/schedule";
 
 function getStatusBadgeClass(status) {
   if (status === "APPROVED") return "badge-approved";
   if (status === "AUTO_ACTIVE") return "badge-instructional";
-  if (status === "REJECTED") return "badge-rejected";
+  if (status === "REJECTED" || status === "SUPERSEDED") return "badge-rejected";
   return "badge-pending";
 }
 
@@ -26,6 +23,8 @@ export default function TeacherLeavePage() {
   const [mode, setMode] = useState("planned"); // "planned" | "unplanned"
   const [leaveDate, setLeaveDate] = useState("");
   const [leaveType, setLeaveType] = useState("FULL_DAY");
+  const [startPeriod, setStartPeriod] = useState(1);
+  const [endPeriod, setEndPeriod] = useState(11);
   const [reason, setReason] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
@@ -59,14 +58,18 @@ export default function TeacherLeavePage() {
     setIsSubmitting(true);
 
     try {
+      const sp = leaveType === "PERIOD_RANGE" ? startPeriod : 1;
+      const ep = leaveType === "PERIOD_RANGE" ? endPeriod : 11;
       if (mode === "planned") {
-        await createLeaveRequest(leaveDate, leaveType, reason.trim());
+        await createLeaveRequest(leaveDate, leaveType, reason.trim(), sp, ep);
         setSubmitSuccess(`Planned leave request submitted for ${leaveDate}.`);
       } else {
         const res = await createUnplannedLeave(
           leaveDate,
           leaveType,
-          reason.trim()
+          reason.trim(),
+          sp,
+          ep
         );
         setSubmitSuccess(
           `Urgent unplanned leave notice activated for ${leaveDate} (${res.generated_count ?? 0} substitution slot(s) queued for Admin).`
@@ -74,6 +77,8 @@ export default function TeacherLeavePage() {
       }
       setLeaveDate("");
       setLeaveType("FULL_DAY");
+      setStartPeriod(1);
+      setEndPeriod(11);
       setReason("");
       await loadMyLeaves();
     } catch (err) {
@@ -178,14 +183,77 @@ export default function TeacherLeavePage() {
                 id="leave-type-select"
                 className="form-input"
                 value={leaveType}
-                onChange={(e) => setLeaveType(e.target.value)}
+                onChange={(e) => {
+                  const nextType = e.target.value;
+                  setLeaveType(nextType);
+                  if (nextType === "PERIOD_RANGE") {
+                    setStartPeriod(1);
+                    setEndPeriod(4);
+                  } else {
+                    setStartPeriod(1);
+                    setEndPeriod(11);
+                  }
+                }}
               >
-                <option value="FULL_DAY">Full Day</option>
-                <option value="HALF_DAY_MORNING">Half Day (Morning)</option>
-                <option value="HALF_DAY_AFTERNOON">Half Day (Afternoon)</option>
+                <option value="FULL_DAY">
+                  Full Day (All Periods: P1 – P11)
+                </option>
+                <option value="PERIOD_RANGE">
+                  Custom Period Range (Select Start &amp; End Period)
+                </option>
               </select>
             </div>
           </div>
+
+          {leaveType === "PERIOD_RANGE" && (
+            <div className="inline-form-row">
+              <div className="form-field">
+                <label className="form-label" htmlFor="leave-start-period">
+                  From Period
+                </label>
+                <select
+                  id="leave-start-period"
+                  className="form-input"
+                  value={startPeriod}
+                  onChange={(e) => {
+                    const nextStart = Number(e.target.value);
+                    setStartPeriod(nextStart);
+                    if (endPeriod < nextStart) {
+                      setEndPeriod(nextStart);
+                    }
+                  }}
+                >
+                  {PERIOD_SCHEDULE.map((p) => (
+                    <option key={p.periodNumber} value={p.periodNumber}>
+                      {p.label} ({p.time}){p.isCep ? " [CEP]" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-field">
+                <label className="form-label" htmlFor="leave-end-period">
+                  To Period
+                </label>
+                <select
+                  id="leave-end-period"
+                  className="form-input"
+                  value={endPeriod}
+                  onChange={(e) => setEndPeriod(Number(e.target.value))}
+                >
+                  {PERIOD_SCHEDULE.map((p) => (
+                    <option
+                      key={p.periodNumber}
+                      value={p.periodNumber}
+                      disabled={p.periodNumber < startPeriod}
+                    >
+                      {p.label} ({p.time}){p.isCep ? " [CEP]" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
 
           <div className="form-field">
             <label className="form-label" htmlFor="leave-reason-input">
@@ -266,7 +334,11 @@ export default function TeacherLeavePage() {
                       <strong>{item.leave_date}</strong>
                     </td>
                     <td>
-                      {LEAVE_TYPE_LABELS[item.leave_type] || item.leave_type}
+                      {formatLeavePeriodRange(
+                        item.leave_type,
+                        item.start_period,
+                        item.end_period
+                      )}
                     </td>
                     <td>{item.reason || "—"}</td>
                     <td>

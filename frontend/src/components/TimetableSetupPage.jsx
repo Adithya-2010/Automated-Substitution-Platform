@@ -12,23 +12,12 @@ import {
   saveWorkingSaturday,
   uploadMasterTimetable,
 } from "../api";
-import { getPeriodInfo } from "../constants/schedule";
+import {
+  getMondayOfCurrentWeek,
+  getPeriodInfo,
+  toLocalIsoDate,
+} from "../constants/schedule";
 import WeeklyTimetableGrid from "./WeeklyTimetableGrid";
-
-function toLocalIsoDate(dateObj) {
-  const year = dateObj.getFullYear();
-  const month = String(dateObj.getMonth() + 1).padStart(2, "0");
-  const day = String(dateObj.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function getDefaultWeekdayDate() {
-  const d = new Date();
-  const day = d.getDay();
-  if (day === 6) d.setDate(d.getDate() + 2);
-  else if (day === 0) d.setDate(d.getDate() + 1);
-  return toLocalIsoDate(d);
-}
 
 function shiftIsoDate(isoDate, deltaDays) {
   const [y, m, d] = isoDate.split("-").map(Number);
@@ -93,7 +82,7 @@ export default function TimetableSetupPage() {
   const [isSavingSat, setIsSavingSat] = useState(false);
 
   // Interactive Master Timetable Grid state
-  const [gridDate, setGridDate] = useState(getDefaultWeekdayDate);
+  const [gridDate, setGridDate] = useState(getMondayOfCurrentWeek);
   const [filterMode, setFilterMode] = useState("teacher"); // "teacher" | "class"
   const [options, setOptions] = useState({
     grades: [],
@@ -707,7 +696,7 @@ export default function TimetableSetupPage() {
           isLoading={isLoadingWeekly}
           error={weeklyError}
           onPrevWeek={() => setGridDate((d) => shiftIsoDate(d, -7))}
-          onThisWeek={() => setGridDate(getDefaultWeekdayDate())}
+          onThisWeek={() => setGridDate(getMondayOfCurrentWeek())}
           onNextWeek={() => setGridDate((d) => shiftIsoDate(d, 7))}
         />
       </section>

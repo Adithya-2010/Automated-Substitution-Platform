@@ -5,8 +5,12 @@ import {
   PERIOD_SCHEDULE,
 } from "../constants/schedule";
 
-function getCellClass(slot, isHoliday) {
-  if (isHoliday) return "cell-holiday";
+function getCellClass(slot, day) {
+  if (day?.is_holiday) {
+    return day.holiday_name === "Non-working Saturday"
+      ? "cell-free"
+      : "cell-holiday";
+  }
   if (!slot) return "cell-free";
   if (slot.status === "SUBSTITUTION") return "cell-substitution";
   if (slot.status === "ON_LEAVE") return "cell-on-leave";
@@ -50,7 +54,7 @@ export default function WeeklyTimetableGrid({
       <div className="week-toolbar">
         <div className="week-range-label">
           {weeklyData
-            ? `Week: ${weeklyData.week_start} to ${weeklyData.week_end}`
+            ? `Week: ${weeklyData.week_start} (Mon) to ${weeklyData.week_end} (Sat)`
             : "Weekly Schedule"}
         </div>
 
@@ -150,7 +154,12 @@ export default function WeeklyTimetableGrid({
                 {days.map((day) => (
                   <th
                     key={day.date}
-                    className={day.is_holiday ? "holiday-col-header" : undefined}
+                    className={
+                      day.is_holiday &&
+                      day.holiday_name !== "Non-working Saturday"
+                        ? "holiday-col-header"
+                        : undefined
+                    }
                   >
                     <div>{day.day_name}</div>
                     <div className="muted-text" style={{ fontWeight: 500 }}>
@@ -161,10 +170,25 @@ export default function WeeklyTimetableGrid({
                         <span className="badge badge-cep">CEP-Only Sat</span>
                       </div>
                     )}
+                    {day.sat_mode === "REGULAR" && !day.is_holiday && (
+                      <div style={{ marginTop: "0.25rem" }}>
+                        <span className="badge badge-instructional">
+                          Regular Sat
+                        </span>
+                      </div>
+                    )}
                     {day.is_holiday && (
                       <div style={{ marginTop: "0.25rem" }}>
-                        <span className="badge badge-pending">
-                          {day.holiday_name || "Holiday"}
+                        <span
+                          className={`badge ${
+                            day.holiday_name === "Non-working Saturday"
+                              ? "badge-neutral"
+                              : "badge-pending"
+                          }`}
+                        >
+                          {day.holiday_name === "Non-working Saturday"
+                            ? "Weekend / Off"
+                            : day.holiday_name || "Holiday"}
                         </span>
                       </div>
                     )}
@@ -195,7 +219,7 @@ export default function WeeklyTimetableGrid({
                     const primarySlot = matchingSlots[0] || null;
                     const cellKey = `${day.date}-${period}`;
                     const isSelected = selectedCell?.cellKey === cellKey;
-                    const cellClass = getCellClass(primarySlot, day.is_holiday);
+                    const cellClass = getCellClass(primarySlot, day);
 
                     return (
                       <td key={cellKey}>
@@ -214,12 +238,16 @@ export default function WeeklyTimetableGrid({
                           }
                         >
                           {day.is_holiday ? (
-                            <>
-                              <span className="cell-subject">Holiday</span>
-                              <span className="cell-meta">
-                                {day.holiday_name || "No School"}
-                              </span>
-                            </>
+                            day.holiday_name === "Non-working Saturday" ? (
+                              <span className="cell-meta">Weekend / Off</span>
+                            ) : (
+                              <>
+                                <span className="cell-subject">Holiday</span>
+                                <span className="cell-meta">
+                                  {day.holiday_name || "No School"}
+                                </span>
+                              </>
+                            )
                           ) : !primarySlot ? (
                             <span className="cell-meta">FREE</span>
                           ) : (

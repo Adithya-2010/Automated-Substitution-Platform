@@ -179,23 +179,39 @@ export async function getWeeklyTimetable({
   });
 }
 
-export async function createLeaveRequest(leaveDate, leaveType, reason) {
+export async function createLeaveRequest(
+  leaveDate,
+  leaveType,
+  reason,
+  startPeriod = null,
+  endPeriod = null
+) {
   return apiRequest("/api/leaves", {
     method: "POST",
     body: JSON.stringify({
       leave_date: leaveDate,
       leave_type: leaveType,
+      start_period: startPeriod ? Number(startPeriod) : null,
+      end_period: endPeriod ? Number(endPeriod) : null,
       reason: reason || null,
     }),
   });
 }
 
-export async function createUnplannedLeave(leaveDate, leaveType, reason) {
+export async function createUnplannedLeave(
+  leaveDate,
+  leaveType,
+  reason,
+  startPeriod = null,
+  endPeriod = null
+) {
   return apiRequest("/api/leaves/unplanned", {
     method: "POST",
     body: JSON.stringify({
       leave_date: leaveDate,
       leave_type: leaveType,
+      start_period: startPeriod ? Number(startPeriod) : null,
+      end_period: endPeriod ? Number(endPeriod) : null,
       reason: reason || null,
     }),
   });

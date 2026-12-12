@@ -72,14 +72,31 @@ CREATE TABLE IF NOT EXISTS leave_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     teacher_id INTEGER NOT NULL,
     leave_type TEXT NOT NULL CHECK (
-        leave_type IN ('PLANNED', 'UNPLANNED', 'FULL_DAY', 'HALF_DAY_MORNING', 'HALF_DAY_AFTERNOON')
+        leave_type IN (
+            'PLANNED',
+            'UNPLANNED',
+            'FULL_DAY',
+            'PERIOD_RANGE',
+            'PARTIAL_DAY',
+            'HALF_DAY_MORNING',
+            'HALF_DAY_AFTERNOON'
+        )
     ),
     scope TEXT NOT NULL CHECK (scope IN ('FULL_DAY', 'SPECIFIC_PERIODS')),
     start_date TEXT NOT NULL,
     end_date TEXT NOT NULL CHECK (end_date >= start_date),
+    start_period INTEGER NOT NULL DEFAULT 1,
+    end_period INTEGER NOT NULL DEFAULT 11,
     reason TEXT,
     status TEXT NOT NULL CHECK (
-        status IN ('PENDING', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'AUTO_ACTIVE')
+        status IN (
+            'PENDING',
+            'PENDING_APPROVAL',
+            'APPROVED',
+            'REJECTED',
+            'AUTO_ACTIVE',
+            'SUPERSEDED'
+        )
     ),
     is_unplanned INTEGER NOT NULL DEFAULT 0,
     admin_acknowledged INTEGER NOT NULL DEFAULT 0,
@@ -240,8 +257,15 @@ class LeaveCreate(BaseModel):
 
     leave_date: str
     leave_type: Literal[
-        "FULL_DAY", "HALF_DAY_MORNING", "HALF_DAY_AFTERNOON", "PLANNED"
+        "FULL_DAY",
+        "PERIOD_RANGE",
+        "PARTIAL_DAY",
+        "HALF_DAY_MORNING",
+        "HALF_DAY_AFTERNOON",
+        "PLANNED",
     ] = "FULL_DAY"
+    start_period: int | None = None
+    end_period: int | None = None
     reason: str | None = None
 
 
@@ -312,6 +336,53 @@ def init_db() -> None:
             row_count = conn.execute("SELECT COUNT(*) FROM leave_requests;").fetchone()[0]
             if row_count == 0:
                 conn.execute("DROP TABLE leave_requests;")
+
+        leave_table_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='leave_requests';"
+        ).fetchone()
+        leave_table_sql = leave_table_row["sql"] if leave_table_row else ""
+        if leave_table_sql and (
+            "PERIOD_RANGE" not in leave_table_sql
+            or "SUPERSEDED" not in leave_table_sql
+            or "start_period" not in cols
+        ):
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.execute("ALTER TABLE leave_requests RENAME TO leave_requests_old;")
+            conn.executescript(SCHEMA_SQL)
+            old_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(leave_requests_old);").fetchall()
+            }
+            sp_expr = (
+                "COALESCE(start_period, CASE WHEN leave_type='HALF_DAY_AFTERNOON' THEN 6 ELSE 1 END)"
+                if "start_period" in old_cols
+                else "CASE WHEN leave_type='HALF_DAY_AFTERNOON' THEN 6 ELSE 1 END"
+            )
+            ep_expr = (
+                "COALESCE(end_period, CASE WHEN leave_type='HALF_DAY_MORNING' THEN 5 ELSE 11 END)"
+                if "end_period" in old_cols
+                else "CASE WHEN leave_type='HALF_DAY_MORNING' THEN 5 ELSE 11 END"
+            )
+            is_unp_expr = "COALESCE(is_unplanned, 0)" if "is_unplanned" in old_cols else "0"
+            ack_at_expr = "admin_acknowledged_at" if "admin_acknowledged_at" in old_cols else "NULL"
+            conn.execute(
+                f"""
+                INSERT INTO leave_requests (
+                    id, teacher_id, leave_type, scope, start_date, end_date,
+                    start_period, end_period, reason, status, is_unplanned,
+                    admin_acknowledged, admin_acknowledged_at, admin_remarks,
+                    reviewed_by, reviewed_at, created_at
+                )
+                SELECT
+                    id, teacher_id, leave_type, scope, start_date, end_date,
+                    {sp_expr}, {ep_expr}, reason, status, {is_unp_expr},
+                    admin_acknowledged, {ack_at_expr}, admin_remarks,
+                    reviewed_by, reviewed_at, created_at
+                FROM leave_requests_old;
+                """
+            )
+            conn.execute("DROP TABLE leave_requests_old;")
+            conn.execute("PRAGMA foreign_keys = ON;")
 
         class_cols = {
             row["name"]
@@ -1003,13 +1074,13 @@ def get_daily_timetable(
         leave_periods: set[int] = set()
         for lr in db.execute(
             """
-            SELECT leave_type
+            SELECT leave_type, start_period, end_period
             FROM leave_requests
             WHERE teacher_id = ? AND start_date = ? AND status IN ('APPROVED', 'AUTO_ACTIVE');
             """,
             (current_user["id"], date_str),
         ).fetchall():
-            leave_periods.update(_allowed_periods_for_leave_type(lr["leave_type"]))
+            leave_periods.update(_periods_for_leave_row(lr))
 
         sub_rows = db.execute(
             """
@@ -1183,8 +1254,11 @@ def get_weekly_timetable(
 ):
     """Return Monday-Friday weekly timetable grid with holiday, leave, and substitution overlays."""
     target_date = _parse_iso_date(date) if date else dt_date.today()
-    week_start_str, week_end_str = _get_week_bounds(target_date)
-    monday = dt_date.fromisoformat(week_start_str)
+    monday_str, _ = _get_week_bounds(target_date)
+    monday = dt_date.fromisoformat(monday_str)
+    saturday_date = monday + timedelta(days=5)
+    week_start_str = monday.isoformat()
+    week_end_str = saturday_date.isoformat()
 
     holiday_map = {
         row["holiday_date"]: row["label"] or "Declared Holiday"
@@ -1224,12 +1298,7 @@ def get_weekly_timetable(
         6: "Saturday",
     }
 
-    saturday_date = monday + timedelta(days=5)
-    saturday_ws = db.execute(
-        "SELECT sat_date, day_of_week, mode, note FROM working_saturdays WHERE sat_date = ?;",
-        (saturday_date.isoformat(),),
-    ).fetchone()
-    num_days = 6 if saturday_ws is not None else 5
+    num_days = 6
 
     scoped_teacher_cep = False
     if filter_mode == "teacher" and scoped_teacher_id is not None:
@@ -1249,6 +1318,20 @@ def get_weekly_timetable(
         dow = ctx["effective_dow"] or (offset + 1)
         sat_mode = ctx["sat_mode"]
 
+        if is_holiday:
+            days.append(
+                {
+                    "date": day_str,
+                    "day_of_week": offset + 1,
+                    "day_name": day_names[offset + 1],
+                    "is_holiday": True,
+                    "holiday_name": holiday_name,
+                    "sat_mode": sat_mode,
+                    "slots": [],
+                }
+            )
+            continue
+
         if sat_mode == "CEP_ONLY" and filter_mode == "teacher" and not scoped_teacher_cep:
             days.append(
                 {
@@ -1267,14 +1350,14 @@ def get_weekly_timetable(
         leave_periods_by_teacher: dict[int, set[int]] = {}
         for lr in db.execute(
             """
-            SELECT teacher_id, leave_type
+            SELECT teacher_id, leave_type, start_period, end_period
             FROM leave_requests
             WHERE start_date = ? AND status IN ('APPROVED', 'AUTO_ACTIVE');
             """,
             (day_str,),
         ).fetchall():
             leave_periods_by_teacher.setdefault(lr["teacher_id"], set()).update(
-                _allowed_periods_for_leave_type(lr["leave_type"])
+                _periods_for_leave_row(lr)
             )
 
         # Substitutions on this date
@@ -1419,9 +1502,49 @@ def get_weekly_timetable(
     }
 
 
+def _resolve_leave_period_range(
+    leave_type: str,
+    start_period: int | None = None,
+    end_period: int | None = None,
+) -> tuple[int, int]:
+    if leave_type in ("FULL_DAY", "PLANNED", "UNPLANNED"):
+        return 1, 11
+    if leave_type == "HALF_DAY_MORNING":
+        return 1, 5
+    if leave_type == "HALF_DAY_AFTERNOON":
+        return 6, 11
+    sp = 1 if start_period is None else start_period
+    ep = 11 if end_period is None else end_period
+    return sp, ep
+
+
+def _periods_for_leave_row(row: sqlite3.Row | dict) -> set[int]:
+    keys = row.keys()
+    sp = row["start_period"] if "start_period" in keys and row["start_period"] is not None else None
+    ep = row["end_period"] if "end_period" in keys and row["end_period"] is not None else None
+    if sp is None or ep is None:
+        sp, ep = _resolve_leave_period_range(row["leave_type"])
+    return set(range(int(sp), int(ep) + 1))
+
+
+def _format_leave_range_label(leave_type: str, start_period: int, end_period: int) -> str:
+    if leave_type in ("FULL_DAY", "PLANNED", "UNPLANNED") or (
+        start_period == 1 and end_period == 11
+    ):
+        return "Full Day (P1–P11)"
+    return f"Periods P{start_period}–P{end_period}"
+
+
 def _serialize_leave_row(row: sqlite3.Row) -> dict:
     data = dict(row)
     data["leave_date"] = row["start_date"]
+    sp, ep = _resolve_leave_period_range(
+        data.get("leave_type", "FULL_DAY"),
+        data.get("start_period"),
+        data.get("end_period"),
+    )
+    data["start_period"] = sp
+    data["end_period"] = ep
     return data
 
 
@@ -1463,20 +1586,30 @@ def create_leave_request(
         ) from exc
 
     date_str = _validate_leave_working_day(db, target_date, current_user["id"])
+    sp, ep = _resolve_leave_period_range(
+        payload.leave_type, payload.start_period, payload.end_period
+    )
+    if not (1 <= sp <= ep <= 11):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid period range: start_period and end_period must satisfy 1 <= start_period <= end_period <= 11.",
+        )
 
     existing = db.execute(
         """
         SELECT id FROM leave_requests
         WHERE teacher_id = ?
           AND start_date = ?
-          AND status IN ('PENDING', 'PENDING_APPROVAL', 'APPROVED', 'AUTO_ACTIVE');
+          AND status IN ('PENDING', 'PENDING_APPROVAL', 'APPROVED', 'AUTO_ACTIVE')
+          AND COALESCE(start_period, 1) <= ?
+          AND ? <= COALESCE(end_period, 11);
         """,
-        (current_user["id"], date_str),
+        (current_user["id"], date_str, ep, sp),
     ).fetchone()
     if existing is not None:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="You already have a pending or approved leave request on this date.",
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="You already have a pending or active leave request overlapping this date and period range.",
         )
 
     cleaned_reason = (payload.reason or "").strip() or None
@@ -1488,10 +1621,11 @@ def create_leave_request(
 
     scope = (
         "FULL_DAY"
-        if payload.leave_type in ("FULL_DAY", "PLANNED")
+        if payload.leave_type in ("FULL_DAY", "PLANNED") or (sp == 1 and ep == 11)
         else "SPECIFIC_PERIODS"
     )
     created_at = datetime.now(timezone.utc).isoformat()
+    range_label = _format_leave_range_label(payload.leave_type, sp, ep)
 
     cursor = db.execute(
         """
@@ -1501,12 +1635,14 @@ def create_leave_request(
             scope,
             start_date,
             end_date,
+            start_period,
+            end_period,
             reason,
             status,
             admin_acknowledged,
             created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, ?);
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?);
         """,
         (
             current_user["id"],
@@ -1514,6 +1650,8 @@ def create_leave_request(
             scope,
             date_str,
             date_str,
+            sp,
+            ep,
             cleaned_reason,
             created_at,
         ),
@@ -1521,7 +1659,7 @@ def create_leave_request(
     notify_all_admins(
         db=db,
         title="New Leave Request",
-        message=f"{current_user['name']} submitted a {payload.leave_type} leave request for {date_str}.",
+        message=f"{current_user['name']} submitted a {range_label} leave request for {date_str}.",
         notif_type="LEAVE_SUBMITTED",
     )
     db.commit()
@@ -1549,20 +1687,30 @@ def create_unplanned_leave(
         ) from exc
 
     date_str = _validate_leave_working_day(db, target_date, current_user["id"])
+    sp, ep = _resolve_leave_period_range(
+        payload.leave_type, payload.start_period, payload.end_period
+    )
+    if not (1 <= sp <= ep <= 11):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid period range: start_period and end_period must satisfy 1 <= start_period <= end_period <= 11.",
+        )
 
-    existing = db.execute(
+    existing_active = db.execute(
         """
         SELECT id FROM leave_requests
         WHERE teacher_id = ?
           AND start_date = ?
-          AND status IN ('PENDING', 'PENDING_APPROVAL', 'APPROVED', 'AUTO_ACTIVE');
+          AND status IN ('APPROVED', 'AUTO_ACTIVE')
+          AND COALESCE(start_period, 1) <= ?
+          AND ? <= COALESCE(end_period, 11);
         """,
-        (current_user["id"], date_str),
+        (current_user["id"], date_str, ep, sp),
     ).fetchone()
-    if existing is not None:
+    if existing_active is not None:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="You already have a pending or active leave on this date.",
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="You already have an approved or active leave covering this date and period range.",
         )
 
     cleaned_reason = (payload.reason or "").strip() or None
@@ -1574,10 +1722,27 @@ def create_unplanned_leave(
 
     scope = (
         "FULL_DAY"
-        if payload.leave_type in ("FULL_DAY", "PLANNED")
+        if payload.leave_type in ("FULL_DAY", "PLANNED") or (sp == 1 and ep == 11)
         else "SPECIFIC_PERIODS"
     )
     created_at = datetime.now(timezone.utc).isoformat()
+    range_label = _format_leave_range_label(payload.leave_type, sp, ep)
+
+    # Supersede any overlapping PENDING planned leave so unplanned leave activates cleanly
+    db.execute(
+        """
+        UPDATE leave_requests
+        SET status = 'SUPERSEDED',
+            admin_remarks = 'Superseded by teacher''s unplanned leave',
+            reviewed_at = ?
+        WHERE teacher_id = ?
+          AND start_date = ?
+          AND status IN ('PENDING', 'PENDING_APPROVAL')
+          AND COALESCE(start_period, 1) <= ?
+          AND ? <= COALESCE(end_period, 11);
+        """,
+        (created_at, current_user["id"], date_str, ep, sp),
+    )
 
     cursor = db.execute(
         """
@@ -1587,13 +1752,15 @@ def create_unplanned_leave(
             scope,
             start_date,
             end_date,
+            start_period,
+            end_period,
             reason,
             status,
             is_unplanned,
             admin_acknowledged,
             created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, 'AUTO_ACTIVE', 1, 0, ?);
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'AUTO_ACTIVE', 1, 0, ?);
         """,
         (
             current_user["id"],
@@ -1601,6 +1768,8 @@ def create_unplanned_leave(
             scope,
             date_str,
             date_str,
+            sp,
+            ep,
             cleaned_reason,
             created_at,
         ),
@@ -1615,7 +1784,7 @@ def create_unplanned_leave(
         db=db,
         title="Urgent: Unplanned Leave Notice",
         message=(
-            f"{current_user['name']} filed an unplanned {payload.leave_type} leave "
+            f"{current_user['name']} filed an unplanned {range_label} leave "
             f"for {date_str}.{reason_suffix}"
         ),
         notif_type="UNPLANNED_LEAVE",
@@ -2176,14 +2345,14 @@ def _evaluate_candidates_for_slot(
     leave_periods_by_teacher: dict[int, set[int]] = {}
     for row in db.execute(
         """
-        SELECT teacher_id, leave_type
+        SELECT teacher_id, leave_type, start_period, end_period
         FROM leave_requests
         WHERE start_date = ? AND status IN ('APPROVED', 'AUTO_ACTIVE');
         """,
         (sub_date,),
     ).fetchall():
         leave_periods_by_teacher.setdefault(row["teacher_id"], set()).update(
-            _allowed_periods_for_leave_type(row["leave_type"])
+            _periods_for_leave_row(row)
         )
 
     teacher_regular_periods: dict[int, set[int]] = {}
@@ -2378,14 +2547,14 @@ def _unlock_absent_published_substitutions(
     leave_periods_by_teacher: dict[int, set[int]] = {}
     for lr in db.execute(
         """
-        SELECT teacher_id, leave_type
+        SELECT teacher_id, leave_type, start_period, end_period
         FROM leave_requests
         WHERE start_date = ? AND status IN ('APPROVED', 'AUTO_ACTIVE');
         """,
         (sub_date,),
     ).fetchall():
         leave_periods_by_teacher.setdefault(lr["teacher_id"], set()).update(
-            _allowed_periods_for_leave_type(lr["leave_type"])
+            _periods_for_leave_row(lr)
         )
 
     locked_subs = db.execute(
@@ -2450,7 +2619,7 @@ def generate_substitutions_for_leave(
     day_of_week = ctx["effective_dow"]
     sat_mode = ctx["sat_mode"]
     settings = dict(_ensure_engine_settings_row(db))
-    allowed_periods = _allowed_periods_for_leave_type(leave["leave_type"])
+    allowed_periods = _periods_for_leave_row(leave)
 
     affected_slots = db.execute(
         """
@@ -2721,7 +2890,7 @@ def get_substitution_matrix(
     leave_periods_by_teacher: dict[int, set[int]] = {}
     for lr in db.execute(
         """
-        SELECT teacher_id, leave_type
+        SELECT teacher_id, leave_type, start_period, end_period
         FROM leave_requests
         WHERE start_date = ? AND status IN ('APPROVED', 'AUTO_ACTIVE');
         """,
@@ -2729,7 +2898,7 @@ def get_substitution_matrix(
     ).fetchall():
         leave_by_teacher[lr["teacher_id"]] = lr["leave_type"]
         leave_periods_by_teacher.setdefault(lr["teacher_id"], set()).update(
-            _allowed_periods_for_leave_type(lr["leave_type"])
+            _periods_for_leave_row(lr)
         )
 
     regular_by_teacher_period: dict[tuple[int, int], sqlite3.Row] = {}
