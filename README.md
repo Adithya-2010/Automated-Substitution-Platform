@@ -133,7 +133,7 @@ Automated-Substitution-Platform/
 
 ### 1. Clone the Repository
 ```bash
-git clone <your-repository-url>
+git clone https://github.com/Adithya-2010/Automated-Substitution-Platform.git
 cd Automated-Substitution-Platform
 ```
 
