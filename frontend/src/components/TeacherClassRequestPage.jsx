@@ -139,7 +139,7 @@ export default function TeacherClassRequestPage() {
 
   return (
     <div className="page-stack">
-      <section className="card">
+      <section className="card" data-demo="class-requests">
         <div className="card-header">
           <div>
             <h1 className="card-title">Request Extra Class</h1>

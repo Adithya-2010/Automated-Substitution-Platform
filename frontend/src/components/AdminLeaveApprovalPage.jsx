@@ -120,7 +120,7 @@ export default function AdminLeaveApprovalPage() {
   }
 
   return (
-    <section className="card">
+    <section className="card" data-demo="leave-approvals">
       <div className="card-header">
         <div>
           <h1 className="card-title">

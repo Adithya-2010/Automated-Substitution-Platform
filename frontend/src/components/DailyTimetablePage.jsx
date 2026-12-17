@@ -139,7 +139,7 @@ export default function DailyTimetablePage() {
   return (
     <div className="page-stack">
       {/* Assigned Substitutions & Acknowledgement */}
-      <section className="card">
+      <section className="card" data-demo="assigned-duties">
         <div className="card-header">
           <div>
             <h2 className="card-title">Assigned Substitutions</h2>
@@ -299,7 +299,7 @@ export default function DailyTimetablePage() {
         )}
       </section>
 
-      <section className="card">
+      <section className="card" data-demo="teacher-timetable">
       <div className="card-header">
         <div>
           <h1 className="card-title">My Timetable</h1>

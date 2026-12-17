@@ -375,7 +375,7 @@ export default function TimetableSetupPage() {
       </section>
 
       {/* 2. Working Saturdays Manager */}
-      <section className="card">
+      <section className="card" data-demo="holidays-saturdays">
         <div className="card-header">
           <div>
             <h2 className="card-title">Working Saturdays</h2>
@@ -702,7 +702,7 @@ export default function TimetableSetupPage() {
       </section>
 
       {/* 3. Master Timetable CSV Import / Smart Paste */}
-      <section className="card">
+      <section className="card" data-demo="timetable-import">
         <div className="card-header">
           <div>
             <h2 className="card-title">Master Timetable CSV Import</h2>

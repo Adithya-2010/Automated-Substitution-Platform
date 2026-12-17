@@ -127,7 +127,7 @@ export default function AnalyticsPage() {
   return (
     <div className="page-stack">
       {/* Filter Header & KPI Cards */}
-      <section className="card">
+      <section className="card" data-demo="analytics-kpis">
         <div className="card-header">
           <div>
             <h1 className="card-title">Analytics &amp; Reports</h1>

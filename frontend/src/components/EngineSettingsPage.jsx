@@ -109,7 +109,7 @@ export default function EngineSettingsPage() {
   }
 
   return (
-    <section className="card">
+    <section className="card" data-demo="engine-settings">
       <div className="card-header">
         <div>
           <h1 className="card-title">Substitution Engine Settings</h1>

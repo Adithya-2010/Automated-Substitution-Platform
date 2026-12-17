@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { login } from "../api";
 
-export default function LoginPage({ onLoginSuccess }) {
+export default function LoginPage({ onLoginSuccess, onStartDemo }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isStartingDemo, setIsStartingDemo] = useState(false);
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -26,6 +27,22 @@ export default function LoginPage({ onLoginSuccess }) {
     setEmail(demoEmail);
     setPassword(demoPassword);
     setError("");
+  }
+
+  async function handleStartDemoClick() {
+    if (!onStartDemo) return;
+    setError("");
+    setIsStartingDemo(true);
+    try {
+      await onStartDemo();
+    } catch (err) {
+      setError(
+        err.message ||
+          "Guided Demo is unavailable. Ensure the backend is running with DEMO_MODE=true."
+      );
+    } finally {
+      setIsStartingDemo(false);
+    }
   }
 
   return (
@@ -78,11 +95,24 @@ export default function LoginPage({ onLoginSuccess }) {
           <button
             type="submit"
             className="btn btn-primary btn-full"
-            disabled={isSubmitting}
+            disabled={isSubmitting || isStartingDemo}
           >
             {isSubmitting ? "Signing in..." : "Sign In"}
           </button>
         </form>
+
+        <div className="auth-divider" aria-hidden="true">
+          <span>or</span>
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-secondary btn-full btn-demo-entry"
+          disabled={isSubmitting || isStartingDemo}
+          onClick={handleStartDemoClick}
+        >
+          {isStartingDemo ? "Starting Guided Demo..." : "Start Guided Demo"}
+        </button>
 
         <div className="demo-fill-group">
           <p className="demo-fill-label">Quick Demo Fill</p>

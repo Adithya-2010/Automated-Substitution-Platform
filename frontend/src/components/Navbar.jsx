@@ -225,7 +225,11 @@ export default function Navbar({
             <span className="brand-title-compact">ASOE</span>
           </div>
 
-          <nav className="navbar-tabs" aria-label="Primary navigation">
+          <nav
+            className="navbar-tabs"
+            aria-label="Primary navigation"
+            data-demo="nav-tabs"
+          >
             {tabs.map((tab) => (
               <button
                 key={tab.id}
@@ -240,7 +244,7 @@ export default function Navbar({
           </nav>
 
           <div className="navbar-user">
-            <div className="notif-wrapper">
+            <div className="notif-wrapper" data-demo="notifications-bell">
               <button
                 type="button"
                 className="bell-button bell-button-interactive"
@@ -347,6 +351,7 @@ export default function Navbar({
             <button
               type="button"
               className="btn btn-secondary navbar-action-btn theme-toggle-btn"
+              data-demo="theme-toggle"
               onClick={onToggleTheme}
               aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
               title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
