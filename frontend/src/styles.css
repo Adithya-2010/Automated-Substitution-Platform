@@ -439,27 +439,6 @@ button {
   width: 100%;
 }
 
-.demo-fill-group {
-  margin-top: 1.25rem;
-  padding-top: 1.15rem;
-  border-top: 1px solid var(--border);
-}
-
-.demo-fill-label {
-  margin: 0 0 0.6rem;
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.demo-fill-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.5rem;
-}
-
 /* Alerts & Loading */
 .alert-error {
   padding: 0.7rem 0.85rem;

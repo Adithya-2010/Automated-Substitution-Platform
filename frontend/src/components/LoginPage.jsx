@@ -22,12 +22,6 @@ export default function LoginPage({ onLoginSuccess }) {
     }
   }
 
-  function fillDemo(demoEmail, demoPassword) {
-    setEmail(demoEmail);
-    setPassword(demoPassword);
-    setError("");
-  }
-
   return (
     <div className="auth-wrapper">
       <div className="card auth-card">
@@ -83,28 +77,6 @@ export default function LoginPage({ onLoginSuccess }) {
             {isSubmitting ? "Signing in..." : "Sign In"}
           </button>
         </form>
-
-        <div className="demo-fill-group">
-          <p className="demo-fill-label">Quick Demo Fill</p>
-          <div className="demo-fill-actions">
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => fillDemo("admin@school.edu", "admin123")}
-              disabled={isSubmitting}
-            >
-              Fill Admin Demo
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => fillDemo("teacher1@school.edu", "teacher123")}
-              disabled={isSubmitting}
-            >
-              Fill Teacher Demo
-            </button>
-          </div>
-        </div>
       </div>
     </div>
   );
