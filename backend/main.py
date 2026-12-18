@@ -2,7 +2,6 @@ from contextlib import asynccontextmanager
 import csv
 from datetime import date as dt_date, datetime, timedelta, timezone
 import io
-import os
 from pathlib import Path
 import sqlite3
 from typing import Generator, Literal
@@ -3641,15 +3640,3 @@ def get_analytics_summary(
         "leaves_by_type": leaves_by_type,
         "subs_by_subject": subs_by_subject,
     }
-
-
-DEMO_MODE = os.environ.get("DEMO_MODE", "true").strip().lower() in (
-    "1",
-    "true",
-    "yes",
-    "on",
-)
-if DEMO_MODE:
-    from demo import router as demo_router
-
-    app.include_router(demo_router)

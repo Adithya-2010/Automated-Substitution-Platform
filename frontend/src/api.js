@@ -369,24 +369,3 @@ export async function getAnalyticsSummary({ startDate, endDate } = {}) {
     method: "GET",
   });
 }
-
-export async function demoReset() {
-  return apiRequest("/api/demo/reset", {
-    method: "POST",
-  });
-}
-
-export async function demoSwitchRole(role) {
-  const data = await apiRequest("/api/demo/switch-role", {
-    method: "POST",
-    body: JSON.stringify({ role }),
-  });
-  setToken(data.access_token);
-  return data;
-}
-
-export async function demoRunScenario(scenarioId) {
-  return apiRequest(`/api/demo/scenario/${encodeURIComponent(scenarioId)}`, {
-    method: "POST",
-  });
-}

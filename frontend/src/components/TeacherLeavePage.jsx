@@ -90,7 +90,7 @@ export default function TeacherLeavePage() {
 
   return (
     <div className="page-stack">
-      <section className="card" data-demo="teacher-leave-form">
+      <section className="card">
         <div className="card-header">
           <div>
             <h1 className="card-title">

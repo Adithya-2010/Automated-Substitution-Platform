@@ -1,9 +1,6 @@
 import { useEffect, useState } from "react";
 import {
   clearToken,
-  demoReset,
-  demoRunScenario,
-  demoSwitchRole,
   getCurrentUser,
   getToken,
   setUnauthorizedHandler,
@@ -12,14 +9,12 @@ import AdminLeaveApprovalPage from "./components/AdminLeaveApprovalPage";
 import AnalyticsPage from "./components/AnalyticsPage";
 import DailyTimetablePage from "./components/DailyTimetablePage";
 import EngineSettingsPage from "./components/EngineSettingsPage";
-import GuidedDemoOverlay from "./components/GuidedDemoOverlay";
 import LoginPage from "./components/LoginPage";
 import Navbar from "./components/Navbar";
 import SubstitutionBoardPage from "./components/SubstitutionBoardPage";
 import TeacherClassRequestPage from "./components/TeacherClassRequestPage";
 import TeacherLeavePage from "./components/TeacherLeavePage";
 import TimetableSetupPage from "./components/TimetableSetupPage";
-import { DEMO_STEPS } from "./constants/demoSteps";
 
 const TAB_PLACEHOLDERS = {
   timetable: {
@@ -97,25 +92,6 @@ export default function App() {
   const [isCheckingAuth, setIsCheckingAuth] = useState(() => Boolean(getToken()));
   const [theme, setTheme] = useState(getInitialTheme);
 
-  const [demoActive, setDemoActive] = useState(() => {
-    if (typeof window === "undefined") return false;
-    const params = new URLSearchParams(window.location.search);
-    return (
-      sessionStorage.getItem("demoActive") === "true" ||
-      params.get("demo") === "true"
-    );
-  });
-  const [demoStep, setDemoStep] = useState(() => {
-    if (typeof window === "undefined") return 0;
-    const parsed = Number(sessionStorage.getItem("demoStep") || "0");
-    return Number.isFinite(parsed) && parsed >= 0 && parsed < DEMO_STEPS.length
-      ? parsed
-      : 0;
-  });
-  const [demoRole, setDemoRole] = useState("admin");
-  const [isDemoTransitioning, setIsDemoTransitioning] = useState(false);
-  const [demoError, setDemoError] = useState("");
-
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem("theme", theme);
@@ -170,73 +146,8 @@ export default function App() {
   }
 
   function handleLogout() {
-    sessionStorage.removeItem("demoActive");
-    sessionStorage.removeItem("demoStep");
-    setDemoActive(false);
-    setDemoStep(0);
     clearToken();
     setUser(null);
-  }
-
-  async function handleStartDemo() {
-    setDemoError("");
-    await demoReset();
-    const authData = await demoSwitchRole("admin");
-    sessionStorage.setItem("demoActive", "true");
-    sessionStorage.setItem("demoStep", "0");
-    setDemoRole("admin");
-    setDemoStep(0);
-    setDemoActive(true);
-    setUser(authData.user);
-    setActiveTab(DEMO_STEPS[0].tab);
-  }
-
-  async function goToDemoStep(nextIndex) {
-    if (nextIndex < 0) return;
-    if (nextIndex >= DEMO_STEPS.length) {
-      await handleExitDemo();
-      return;
-    }
-
-    const nextStep = DEMO_STEPS[nextIndex];
-    setIsDemoTransitioning(true);
-    setDemoError("");
-
-    try {
-      if (nextStep.scenario) {
-        await demoRunScenario(nextStep.scenario);
-      }
-
-      if (nextStep.role !== demoRole || !user) {
-        const authData = await demoSwitchRole(nextStep.role);
-        setDemoRole(nextStep.role);
-        setUser(authData.user);
-      }
-
-      setDemoStep(nextIndex);
-      sessionStorage.setItem("demoStep", String(nextIndex));
-      setActiveTab(nextStep.tab);
-    } catch (err) {
-      setDemoError(err.message || "Failed to prepare demo step.");
-    } finally {
-      setIsDemoTransitioning(false);
-    }
-  }
-
-  async function handleExitDemo() {
-    setIsDemoTransitioning(true);
-    try {
-      await demoReset().catch(() => {});
-    } finally {
-      sessionStorage.removeItem("demoActive");
-      sessionStorage.removeItem("demoStep");
-      setDemoActive(false);
-      setDemoStep(0);
-      setDemoError("");
-      setIsDemoTransitioning(false);
-      clearToken();
-      setUser(null);
-    }
   }
 
   if (isCheckingAuth) {
@@ -248,12 +159,7 @@ export default function App() {
   }
 
   if (!user) {
-    return (
-      <LoginPage
-        onLoginSuccess={handleLoginSuccess}
-        onStartDemo={handleStartDemo}
-      />
-    );
+    return <LoginPage onLoginSuccess={handleLoginSuccess} />;
   }
 
   const currentView =
@@ -305,18 +211,6 @@ export default function App() {
           </section>
         )}
       </main>
-
-      {demoActive && (
-        <GuidedDemoOverlay
-          stepIndex={demoStep}
-          isTransitioning={isDemoTransitioning}
-          error={demoError}
-          onNext={() => goToDemoStep(demoStep + 1)}
-          onBack={() => goToDemoStep(demoStep - 1)}
-          onExit={handleExitDemo}
-          onJumpToTab={setActiveTab}
-        />
-      )}
     </div>
   );
 }

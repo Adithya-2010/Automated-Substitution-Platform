@@ -249,7 +249,7 @@ export default function SubstitutionBoardPage() {
 
   return (
     <div className="page-stack">
-      <section className="card no-print" data-demo="substitution-board">
+      <section className="card no-print">
         <div className="card-header sub-board-header">
           <div className="sub-board-title-block">
             <div style={{ display: "flex", alignItems: "center", gap: "0.65rem", flexWrap: "wrap" }}>
@@ -301,7 +301,6 @@ export default function SubstitutionBoardPage() {
             <button
               type="button"
               className="btn btn-success sub-board-publish-btn"
-              data-demo="publish-btn"
               style={{ alignSelf: "flex-end" }}
               disabled={
                 unpublishedAssignedCount === 0 ||
@@ -327,7 +326,6 @@ export default function SubstitutionBoardPage() {
             <button
               type="button"
               className="btn btn-secondary"
-              data-demo="print-btn"
               style={{ alignSelf: "flex-end" }}
               disabled={roster.length === 0}
               onClick={() => window.print()}
