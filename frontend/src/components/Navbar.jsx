@@ -9,6 +9,7 @@ export const TEACHER_TABS = [
   { id: "timetable", label: "My Timetable", shortLabel: "Timetable", icon: "calendar" },
   { id: "request-leave", label: "Request Leave", shortLabel: "Leave", icon: "leave" },
   { id: "class-request", label: "Class Requests", shortLabel: "Requests", icon: "plus" },
+  { id: "messages", label: "Messages", shortLabel: "Messages", icon: "message" },
 ];
 
 export const ADMIN_TABS = [
@@ -17,6 +18,7 @@ export const ADMIN_TABS = [
   { id: "timetable-holidays", label: "Timetable & Holidays", shortLabel: "Calendar", icon: "calendar" },
   { id: "analytics", label: "Analytics", shortLabel: "Analytics", icon: "chart" },
   { id: "engine-settings", label: "Engine Settings", shortLabel: "Settings", icon: "sliders" },
+  { id: "messages", label: "Messages", shortLabel: "Messages", icon: "message" },
 ];
 
 function TabIcon({ name }) {
@@ -79,6 +81,12 @@ function TabIcon({ name }) {
           <line x1="18" y1="20" x2="18" y2="10" />
           <line x1="12" y1="20" x2="12" y2="4" />
           <line x1="6" y1="20" x2="6" y2="14" />
+        </svg>
+      );
+    case "message":
+      return (
+        <svg {...common}>
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
         </svg>
       );
     default:
@@ -181,6 +189,8 @@ export default function Navbar({
       counts["timetable"] = (counts["timetable"] || 0) + 1;
     } else if (kind === "CLASS_REQUEST_OPEN" || title.includes("class request")) {
       counts["class-request"] = (counts["class-request"] || 0) + 1;
+    } else if (kind === "DIRECT_MESSAGE" || title.includes("new message")) {
+      counts["messages"] = (counts["messages"] || 0) + 1;
     }
 
     return counts;

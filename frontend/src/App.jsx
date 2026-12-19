@@ -10,6 +10,7 @@ import AnalyticsPage from "./components/AnalyticsPage";
 import DailyTimetablePage from "./components/DailyTimetablePage";
 import EngineSettingsPage from "./components/EngineSettingsPage";
 import LoginPage from "./components/LoginPage";
+import MessagesPage from "./components/MessagesPage";
 import Navbar from "./components/Navbar";
 import SubstitutionBoardPage from "./components/SubstitutionBoardPage";
 import TeacherClassRequestPage from "./components/TeacherClassRequestPage";
@@ -193,6 +194,8 @@ export default function App() {
           <TeacherLeavePage />
         ) : activeTab === "class-request" && user.role === "TEACHER" ? (
           <TeacherClassRequestPage />
+        ) : activeTab === "messages" ? (
+          <MessagesPage user={user} />
         ) : (
           <section className="card">
             <div className="card-header">

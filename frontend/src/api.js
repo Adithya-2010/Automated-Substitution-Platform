@@ -386,3 +386,25 @@ export async function getAnalyticsSummary({ startDate, endDate } = {}) {
     method: "GET",
   });
 }
+
+export async function getMessageUsers() {
+  return apiRequest("/api/messages/users", { method: "GET" });
+}
+
+export async function getConversations() {
+  return apiRequest("/api/messages/conversations", { method: "GET" });
+}
+
+export async function getMessageThread(otherUserId) {
+  return apiRequest(`/api/messages/${otherUserId}`, { method: "GET" });
+}
+
+export async function sendDirectMessage(recipientId, body) {
+  return apiRequest("/api/messages", {
+    method: "POST",
+    body: JSON.stringify({
+      recipient_id: Number(recipientId),
+      body,
+    }),
+  });
+}

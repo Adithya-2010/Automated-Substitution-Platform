@@ -250,6 +250,17 @@ CREATE TABLE IF NOT EXISTS notifications (
     created_at TEXT NOT NULL,
     FOREIGN KEY (recipient_id) REFERENCES users(id)
 );
+
+CREATE TABLE IF NOT EXISTS direct_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sender_id INTEGER NOT NULL,
+    recipient_id INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    is_read INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (sender_id) REFERENCES users(id),
+    FOREIGN KEY (recipient_id) REFERENCES users(id)
+);
 """
 
 
@@ -295,6 +306,13 @@ class ProposedSubItem(BaseModel):
 
     period_number: int
     recommended_teacher_id: int | None = None
+
+
+class DirectMessageCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recipient_id: int
+    body: str
 
 class LeaveCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -4068,3 +4086,185 @@ def get_analytics_summary(
         "leaves_by_type": leaves_by_type,
         "subs_by_subject": subs_by_subject,
     }
+
+
+@app.get("/api/messages/users")
+def list_message_users(
+    current_user: dict = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return all other users available for direct messaging."""
+    rows = db.execute(
+        """
+        SELECT id, full_name, email, role, COALESCE(is_super_admin, 0) AS is_super_admin
+        FROM users
+        WHERE id != ?
+        ORDER BY full_name ASC, id ASC;
+        """,
+        (current_user["id"],),
+    ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "full_name": r["full_name"],
+            "email": r["email"],
+            "role": r["role"],
+            "is_super_admin": bool(r["is_super_admin"]),
+        }
+        for r in rows
+    ]
+
+
+@app.get("/api/messages/conversations")
+def list_message_conversations(
+    current_user: dict = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return conversation summaries for the current user sorted by latest activity."""
+    me_id = current_user["id"]
+    rows = db.execute(
+        """
+        SELECT
+            m.id,
+            m.sender_id,
+            m.recipient_id,
+            m.body,
+            m.is_read,
+            m.created_at,
+            CASE WHEN m.sender_id = ? THEN m.recipient_id ELSE m.sender_id END AS other_user_id,
+            u.full_name AS other_user_name,
+            u.email AS other_user_email,
+            u.role AS other_user_role,
+            COALESCE(u.is_super_admin, 0) AS other_user_is_super_admin
+        FROM direct_messages m
+        JOIN users u ON u.id = (CASE WHEN m.sender_id = ? THEN m.recipient_id ELSE m.sender_id END)
+        WHERE m.sender_id = ? OR m.recipient_id = ?
+        ORDER BY m.created_at DESC, m.id DESC;
+        """,
+        (me_id, me_id, me_id, me_id),
+    ).fetchall()
+
+    conversations: dict[int, dict] = {}
+    for r in rows:
+        oid = r["other_user_id"]
+        if oid not in conversations:
+            conversations[oid] = {
+                "other_user_id": oid,
+                "other_user_name": r["other_user_name"],
+                "other_user_email": r["other_user_email"],
+                "other_user_role": r["other_user_role"],
+                "other_user_is_super_admin": bool(r["other_user_is_super_admin"]),
+                "last_message": r["body"],
+                "last_message_at": r["created_at"],
+                "unread_count": 0,
+            }
+        if r["recipient_id"] == me_id and r["is_read"] == 0:
+            conversations[oid]["unread_count"] += 1
+
+    return sorted(
+        conversations.values(),
+        key=lambda c: c["last_message_at"] or "",
+        reverse=True,
+    )
+
+
+@app.get("/api/messages/{other_user_id}")
+def get_message_thread(
+    other_user_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Fetch a conversation thread with another user and mark incoming messages read."""
+    target = db.execute(
+        "SELECT id FROM users WHERE id = ?;",
+        (other_user_id,),
+    ).fetchone()
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        )
+
+    me_id = current_user["id"]
+    db.execute(
+        """
+        UPDATE direct_messages
+        SET is_read = 1
+        WHERE sender_id = ? AND recipient_id = ? AND is_read = 0;
+        """,
+        (other_user_id, me_id),
+    )
+    db.commit()
+
+    rows = db.execute(
+        """
+        SELECT id, sender_id, recipient_id, body, is_read, created_at
+        FROM direct_messages
+        WHERE (sender_id = ? AND recipient_id = ?)
+           OR (sender_id = ? AND recipient_id = ?)
+        ORDER BY created_at ASC, id ASC;
+        """,
+        (me_id, other_user_id, other_user_id, me_id),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/messages", status_code=status.HTTP_201_CREATED)
+def send_direct_message(
+    payload: DirectMessageCreate,
+    current_user: dict = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Send a direct message to another user, create an in-app notification, and queue email alert."""
+    body = payload.body.strip()
+    if not body:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Message body cannot be empty.",
+        )
+    if len(body) > 1000:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Message body must be 1000 characters or fewer.",
+        )
+
+    if payload.recipient_id == current_user["id"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot send a direct message to yourself.",
+        )
+
+    recipient = db.execute(
+        "SELECT id, full_name FROM users WHERE id = ?;",
+        (payload.recipient_id,),
+    ).fetchone()
+    if recipient is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recipient not found.",
+        )
+
+    created_at = datetime.now(timezone.utc).isoformat()
+    cursor = db.execute(
+        """
+        INSERT INTO direct_messages (sender_id, recipient_id, body, is_read, created_at)
+        VALUES (?, ?, ?, 0, ?);
+        """,
+        (current_user["id"], payload.recipient_id, body, created_at),
+    )
+
+    preview = body if len(body) <= 120 else f"{body[:117]}..."
+    create_notification(
+        db=db,
+        user_id=payload.recipient_id,
+        title=f"New Message from {current_user['name']}",
+        message=preview,
+        notif_type="DIRECT_MESSAGE",
+    )
+    db.commit()
+
+    created = db.execute(
+        "SELECT id, sender_id, recipient_id, body, is_read, created_at FROM direct_messages WHERE id = ?;",
+        (cursor.lastrowid,),
+    ).fetchone()
+    return dict(created)
