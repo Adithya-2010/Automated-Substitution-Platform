@@ -9,7 +9,8 @@ const DEFAULT_SETTINGS = {
   max_weekly_subs: 6,
 };
 
-export default function EngineSettingsPage() {
+export default function EngineSettingsPage({ user }) {
+  const isSuperAdmin = Boolean(user?.is_super_admin);
   const [form, setForm] = useState(DEFAULT_SETTINGS);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -124,6 +125,11 @@ export default function EngineSettingsPage() {
         <p className="muted-text">Loading engine settings...</p>
       ) : (
         <form className="form-stack" onSubmit={handleSubmit}>
+          {!isSuperAdmin && (
+            <div className="alert-warning" role="status">
+              Read-only: Super Admin access required to modify engine settings.
+            </div>
+          )}
           {error && (
             <div className="alert-error" role="alert">
               {error}
@@ -163,6 +169,7 @@ export default function EngineSettingsPage() {
                   onChange={(e) =>
                     handleChange("w_exact_class", e.target.value)
                   }
+                  disabled={!isSuperAdmin}
                   required
                 />
                 <span className="muted-text">
@@ -183,6 +190,7 @@ export default function EngineSettingsPage() {
                   className="form-input"
                   value={form.w_same_grade}
                   onChange={(e) => handleChange("w_same_grade", e.target.value)}
+                  disabled={!isSuperAdmin}
                   required
                 />
                 <span className="muted-text">
@@ -205,6 +213,7 @@ export default function EngineSettingsPage() {
                   onChange={(e) =>
                     handleChange("w_weekly_penalty", e.target.value)
                   }
+                  disabled={!isSuperAdmin}
                   required
                 />
                 <span className="muted-text">
@@ -240,6 +249,7 @@ export default function EngineSettingsPage() {
                   onChange={(e) =>
                     handleChange("max_consecutive_periods", e.target.value)
                   }
+                  disabled={!isSuperAdmin}
                   required
                 />
                 <span className="muted-text">
@@ -262,6 +272,7 @@ export default function EngineSettingsPage() {
                   onChange={(e) =>
                     handleChange("max_weekly_subs", e.target.value)
                   }
+                  disabled={!isSuperAdmin}
                   required
                 />
                 <span className="muted-text">
@@ -272,23 +283,25 @@ export default function EngineSettingsPage() {
             </div>
           </div>
 
-          <div className="button-row">
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={isSaving}
-            >
-              {isSaving ? "Saving..." : "Save Settings"}
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={handleResetDefaults}
-              disabled={isSaving}
-            >
-              Reset to Defaults
-            </button>
-          </div>
+          {isSuperAdmin && (
+            <div className="button-row">
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={isSaving}
+              >
+                {isSaving ? "Saving..." : "Save Settings"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleResetDefaults}
+                disabled={isSaving}
+              >
+                Reset to Defaults
+              </button>
+            </div>
+          )}
         </form>
       )}
     </section>

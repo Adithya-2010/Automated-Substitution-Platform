@@ -119,6 +119,7 @@ export default function Navbar({
   onToggleTheme,
 }) {
   const isAdmin = user.role === "ADMIN";
+  const roleLabel = isAdmin && user.is_super_admin ? "SUPER ADMIN" : user.role;
   const tabs = isAdmin ? ADMIN_TABS : TEACHER_TABS;
   const displayName = user.full_name || user.name || user.email;
 
@@ -404,7 +405,7 @@ export default function Navbar({
               <span
                 className={`badge ${isAdmin ? "badge-admin" : "badge-teacher"}`}
               >
-                {user.role}
+                {roleLabel}
               </span>
             </div>
 
@@ -466,7 +467,7 @@ export default function Navbar({
               <span
                 className={`badge ${isAdmin ? "badge-admin" : "badge-teacher"}`}
               >
-                {user.role}
+                {roleLabel}
               </span>
             </div>
 

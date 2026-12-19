@@ -14,7 +14,12 @@ from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile, st
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict
 
-from auth import create_access_token, make_auth_dependencies, verify_password
+from auth import (
+    create_access_token,
+    hash_password,
+    make_auth_dependencies,
+    verify_password,
+)
 
 # Load backend/.env at module startup
 ENV_PATH = Path(__file__).resolve().parent / ".env"
@@ -67,6 +72,7 @@ CREATE TABLE IF NOT EXISTS users (
     full_name TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('TEACHER', 'ADMIN')),
     is_cep_qualified INTEGER NOT NULL DEFAULT 0,
+    is_super_admin INTEGER NOT NULL DEFAULT 0,
     department TEXT
 );
 
@@ -264,7 +270,9 @@ def get_db() -> Generator[sqlite3.Connection, None, None]:
         conn.close()
 
 
-get_current_user, require_admin, require_teacher = make_auth_dependencies(get_db)
+get_current_user, require_admin, require_super_admin, require_teacher = (
+    make_auth_dependencies(get_db)
+)
 
 
 class LoginRequest(BaseModel):
@@ -470,6 +478,7 @@ def init_db() -> None:
 
         for alter_stmt in (
             "ALTER TABLE users ADD COLUMN is_cep_qualified INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE users ADD COLUMN is_super_admin INTEGER NOT NULL DEFAULT 0;",
             "ALTER TABLE users ADD COLUMN department TEXT;",
             "ALTER TABLE master_timetable_slots ADD COLUMN is_cep INTEGER NOT NULL DEFAULT 0;",
             "ALTER TABLE leave_requests ADD COLUMN is_unplanned INTEGER NOT NULL DEFAULT 0;",
@@ -484,6 +493,31 @@ def init_db() -> None:
                 pass
 
         conn.executescript(SCHEMA_SQL)
+
+        # Ensure at least one seeded Admin is a Super Admin
+        has_super_admin = conn.execute(
+            "SELECT 1 FROM users WHERE role = 'ADMIN' AND COALESCE(is_super_admin, 0) = 1 LIMIT 1;"
+        ).fetchone()
+        if has_super_admin is None:
+            conn.execute(
+                "UPDATE users SET is_super_admin = 1 WHERE email = 'admin@school.edu' AND role = 'ADMIN';"
+            )
+
+        # Ensure Coordinator Admin demo account exists (non-super admin)
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO users (
+                email, password_hash, full_name, role, is_cep_qualified, is_super_admin, department
+            )
+            VALUES (?, ?, ?, 'ADMIN', 0, 0, 'Administration');
+            """,
+            (
+                "coordinator@school.edu",
+                hash_password("admin123"),
+                "Substitution Coordinator",
+            ),
+        )
+
         conn.commit()
     finally:
         conn.close()
@@ -534,7 +568,7 @@ def login(payload: LoginRequest, db: sqlite3.Connection = Depends(get_db)):
     """Authenticate a user by email and password and issue a signed bearer token."""
     normalized_email = payload.email.strip().lower()
     row = db.execute(
-        "SELECT id, email, password_hash, full_name, role FROM users WHERE email = ?;",
+        "SELECT id, email, password_hash, full_name, role, COALESCE(is_super_admin, 0) AS is_super_admin FROM users WHERE email = ?;",
         (normalized_email,),
     ).fetchone()
 
@@ -553,6 +587,7 @@ def login(payload: LoginRequest, db: sqlite3.Connection = Depends(get_db)):
             "name": row["full_name"],
             "email": row["email"],
             "role": row["role"],
+            "is_super_admin": bool(row["is_super_admin"]),
         },
     }
 
@@ -839,7 +874,7 @@ def _import_timetable_from_text(text: str, db: sqlite3.Connection) -> dict:
 @app.post("/api/timetable/import")
 async def import_master_timetable(
     file: UploadFile = File(...),
-    current_user: dict = Depends(require_admin),
+    current_user: dict = Depends(require_super_admin),
     db: sqlite3.Connection = Depends(get_db),
 ):
     """Validate and atomically replace master_timetable_slots from a CSV/TSV upload."""
@@ -858,7 +893,7 @@ async def import_master_timetable(
 @app.post("/api/timetable/import-paste")
 def import_master_timetable_paste(
     payload: TimetablePasteRequest,
-    current_user: dict = Depends(require_admin),
+    current_user: dict = Depends(require_super_admin),
     db: sqlite3.Connection = Depends(get_db),
 ):
     """Validate and atomically replace master_timetable_slots from pasted CSV/TSV text."""
@@ -915,7 +950,7 @@ def list_holidays(
 @app.post("/api/holidays", status_code=status.HTTP_201_CREATED)
 def upsert_holiday(
     payload: HolidayCreate,
-    current_user: dict = Depends(require_admin),
+    current_user: dict = Depends(require_super_admin),
     db: sqlite3.Connection = Depends(get_db),
 ):
     """Add or update a declared holiday date."""
@@ -944,7 +979,7 @@ def upsert_holiday(
 @app.delete("/api/holidays/{holiday_date}")
 def delete_holiday(
     holiday_date: str,
-    current_user: dict = Depends(require_admin),
+    current_user: dict = Depends(require_super_admin),
     db: sqlite3.Connection = Depends(get_db),
 ):
     """Delete a declared holiday by date."""
@@ -981,7 +1016,7 @@ def list_working_saturdays(
 @app.post("/api/working-saturdays", status_code=status.HTTP_201_CREATED)
 def upsert_working_saturday(
     payload: WorkingSaturdayCreate,
-    current_user: dict = Depends(require_admin),
+    current_user: dict = Depends(require_super_admin),
     db: sqlite3.Connection = Depends(get_db),
 ):
     """Configure a Working Saturday (REGULAR or CEP_ONLY) following a weekday timetable."""
@@ -1032,7 +1067,7 @@ def upsert_working_saturday(
 @app.delete("/api/working-saturdays/{ws_id}")
 def delete_working_saturday(
     ws_id: int,
-    current_user: dict = Depends(require_admin),
+    current_user: dict = Depends(require_super_admin),
     db: sqlite3.Connection = Depends(get_db),
 ):
     """Remove a configured Working Saturday."""
@@ -2498,7 +2533,7 @@ def get_engine_settings(
 @app.put("/api/engine-settings")
 def update_engine_settings(
     payload: EngineSettingsUpdate,
-    current_user: dict = Depends(require_admin),
+    current_user: dict = Depends(require_super_admin),
     db: sqlite3.Connection = Depends(get_db),
 ):
     """Validate and update the global substitution engine settings (id=1)."""

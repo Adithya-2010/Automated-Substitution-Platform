@@ -180,11 +180,11 @@ export default function App() {
         {activeTab === "substitution-board" && user.role === "ADMIN" ? (
           <SubstitutionBoardPage />
         ) : activeTab === "timetable-holidays" && user.role === "ADMIN" ? (
-          <TimetableSetupPage />
+          <TimetableSetupPage user={user} />
         ) : activeTab === "leave-approvals" && user.role === "ADMIN" ? (
           <AdminLeaveApprovalPage />
         ) : activeTab === "engine-settings" && user.role === "ADMIN" ? (
-          <EngineSettingsPage />
+          <EngineSettingsPage user={user} />
         ) : activeTab === "analytics" && user.role === "ADMIN" ? (
           <AnalyticsPage />
         ) : activeTab === "timetable" && user.role === "TEACHER" ? (

@@ -45,7 +45,8 @@ const SAMPLE_CSV_CONTENT = [
   "teacher5@school.edu,5,6,Grade 9,B,Study Hall,0",
 ].join("\n");
 
-export default function TimetableSetupPage() {
+export default function TimetableSetupPage({ user }) {
+  const isSuperAdmin = Boolean(user?.is_super_admin);
   const fileInputRef = useRef(null);
 
   const [selectedFile, setSelectedFile] = useState(null);
@@ -271,6 +272,13 @@ export default function TimetableSetupPage() {
 
   return (
     <div className="page-stack">
+      {!isSuperAdmin && (
+        <div className="alert-warning" role="status">
+          Read-only: Super Admin access required to modify calendar or master
+          timetable.
+        </div>
+      )}
+
       {/* 1. Declared Holidays */}
       <section className="card">
         <div className="card-header">
@@ -282,59 +290,61 @@ export default function TimetableSetupPage() {
           </div>
         </div>
 
-        <form className="form-stack" onSubmit={handleAddHoliday}>
-          {holidayError && (
-            <div className="alert-error" role="alert">
-              {holidayError}
-            </div>
-          )}
-          {holidaySuccess && (
-            <div className="alert-success" role="status">
-              {holidaySuccess}
-            </div>
-          )}
+        {isSuperAdmin && (
+          <form className="form-stack" onSubmit={handleAddHoliday}>
+            {holidayError && (
+              <div className="alert-error" role="alert">
+                {holidayError}
+              </div>
+            )}
+            {holidaySuccess && (
+              <div className="alert-success" role="status">
+                {holidaySuccess}
+              </div>
+            )}
 
-          <div className="inline-form-row">
-            <div className="form-field">
-              <label className="form-label" htmlFor="holiday-date-input">
-                Holiday Date
-              </label>
-              <input
-                id="holiday-date-input"
-                type="date"
-                className="form-input"
-                value={holidayDate}
-                onChange={(e) => setHolidayDate(e.target.value)}
-                required
-              />
+            <div className="inline-form-row">
+              <div className="form-field">
+                <label className="form-label" htmlFor="holiday-date-input">
+                  Holiday Date
+                </label>
+                <input
+                  id="holiday-date-input"
+                  type="date"
+                  className="form-input"
+                  value={holidayDate}
+                  onChange={(e) => setHolidayDate(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="form-field">
+                <label className="form-label" htmlFor="holiday-desc-input">
+                  Description
+                </label>
+                <input
+                  id="holiday-desc-input"
+                  type="text"
+                  className="form-input"
+                  value={holidayDesc}
+                  onChange={(e) => setHolidayDesc(e.target.value)}
+                  placeholder="e.g., Founder's Day"
+                  maxLength={100}
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={isSavingHoliday}
+              >
+                {isSavingHoliday ? "Saving..." : "Add Holiday"}
+              </button>
             </div>
+          </form>
+        )}
 
-            <div className="form-field">
-              <label className="form-label" htmlFor="holiday-desc-input">
-                Description
-              </label>
-              <input
-                id="holiday-desc-input"
-                type="text"
-                className="form-input"
-                value={holidayDesc}
-                onChange={(e) => setHolidayDesc(e.target.value)}
-                placeholder="e.g., Founder's Day"
-                maxLength={100}
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={isSavingHoliday}
-            >
-              {isSavingHoliday ? "Saving..." : "Add Holiday"}
-            </button>
-          </div>
-        </form>
-
-        <div style={{ marginTop: "1.25rem" }}>
+        <div style={{ marginTop: isSuperAdmin ? "1.25rem" : 0 }}>
           {isLoadingHolidays ? (
             <p className="muted-text">Loading holidays...</p>
           ) : holidays.length === 0 ? (
@@ -346,7 +356,7 @@ export default function TimetableSetupPage() {
                   <tr>
                     <th>Date</th>
                     <th>Description</th>
-                    <th>Action</th>
+                    {isSuperAdmin && <th>Action</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -354,17 +364,19 @@ export default function TimetableSetupPage() {
                     <tr key={holiday.holiday_date}>
                       <td>{holiday.holiday_date}</td>
                       <td>{holiday.description || "Declared Holiday"}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-danger-outline"
-                          onClick={() =>
-                            handleDeleteHoliday(holiday.holiday_date)
-                          }
-                        >
-                          Delete
-                        </button>
-                      </td>
+                      {isSuperAdmin && (
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-danger-outline"
+                            onClick={() =>
+                              handleDeleteHoliday(holiday.holiday_date)
+                            }
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -386,120 +398,122 @@ export default function TimetableSetupPage() {
           </div>
         </div>
 
-        <form
-          className="form-stack"
-          onSubmit={async (event) => {
-            event.preventDefault();
-            setSatError("");
-            setSatSuccess("");
-            setIsSavingSat(true);
-            try {
-              await saveWorkingSaturday({
-                satDate,
-                dayOfWeek: satDayOfWeek,
-                mode: satMode,
-                note: satNote.trim(),
-              });
-              setSatSuccess(`Configured Working Saturday on ${satDate}.`);
-              setSatDate("");
-              setSatNote("");
-              await loadWorkingSaturdays();
-              await loadWeeklyGrid();
-            } catch (err) {
-              setSatError(err.message || "Failed to save Working Saturday.");
-            } finally {
-              setIsSavingSat(false);
-            }
-          }}
-        >
-          {satError && (
-            <div className="alert-error" role="alert">
-              {satError}
-            </div>
-          )}
-          {satSuccess && (
-            <div className="alert-success" role="status">
-              {satSuccess}
-            </div>
-          )}
+        {isSuperAdmin && (
+          <form
+            className="form-stack"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              setSatError("");
+              setSatSuccess("");
+              setIsSavingSat(true);
+              try {
+                await saveWorkingSaturday({
+                  satDate,
+                  dayOfWeek: satDayOfWeek,
+                  mode: satMode,
+                  note: satNote.trim(),
+                });
+                setSatSuccess(`Configured Working Saturday on ${satDate}.`);
+                setSatDate("");
+                setSatNote("");
+                await loadWorkingSaturdays();
+                await loadWeeklyGrid();
+              } catch (err) {
+                setSatError(err.message || "Failed to save Working Saturday.");
+              } finally {
+                setIsSavingSat(false);
+              }
+            }}
+          >
+            {satError && (
+              <div className="alert-error" role="alert">
+                {satError}
+              </div>
+            )}
+            {satSuccess && (
+              <div className="alert-success" role="status">
+                {satSuccess}
+              </div>
+            )}
 
-          <div className="inline-form-row">
-            <div className="form-field">
-              <label className="form-label" htmlFor="ws-date-input">
-                Saturday Date
-              </label>
-              <input
-                id="ws-date-input"
-                type="date"
-                className="form-input"
-                value={satDate}
-                onChange={(e) => setSatDate(e.target.value)}
-                required
-              />
-            </div>
+            <div className="inline-form-row">
+              <div className="form-field">
+                <label className="form-label" htmlFor="ws-date-input">
+                  Saturday Date
+                </label>
+                <input
+                  id="ws-date-input"
+                  type="date"
+                  className="form-input"
+                  value={satDate}
+                  onChange={(e) => setSatDate(e.target.value)}
+                  required
+                />
+              </div>
 
-            <div className="form-field">
-              <label className="form-label" htmlFor="ws-dow-select">
-                Follows Weekday
-              </label>
-              <select
-                id="ws-dow-select"
-                className="form-input"
-                value={satDayOfWeek}
-                onChange={(e) => setSatDayOfWeek(e.target.value)}
+              <div className="form-field">
+                <label className="form-label" htmlFor="ws-dow-select">
+                  Follows Weekday
+                </label>
+                <select
+                  id="ws-dow-select"
+                  className="form-input"
+                  value={satDayOfWeek}
+                  onChange={(e) => setSatDayOfWeek(e.target.value)}
+                >
+                  <option value="1">Monday</option>
+                  <option value="2">Tuesday</option>
+                  <option value="3">Wednesday</option>
+                  <option value="4">Thursday</option>
+                  <option value="5">Friday</option>
+                </select>
+              </div>
+
+              <div className="form-field">
+                <label className="form-label" htmlFor="ws-mode-select">
+                  Type
+                </label>
+                <select
+                  id="ws-mode-select"
+                  className="form-input"
+                  value={satMode}
+                  onChange={(e) => setSatMode(e.target.value)}
+                >
+                  <option value="REGULAR">Regular Working Saturday</option>
+                  <option value="CEP_ONLY">
+                    Special CEP-Only Saturday — CEP Faculty &amp; Sections Only,
+                    ends 3:10 PM
+                  </option>
+                </select>
+              </div>
+
+              <div className="form-field">
+                <label className="form-label" htmlFor="ws-note-input">
+                  Note (Optional)
+                </label>
+                <input
+                  id="ws-note-input"
+                  type="text"
+                  className="form-input"
+                  value={satNote}
+                  onChange={(e) => setSatNote(e.target.value)}
+                  placeholder="e.g., Extra CEP revision day"
+                  maxLength={120}
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={isSavingSat}
               >
-                <option value="1">Monday</option>
-                <option value="2">Tuesday</option>
-                <option value="3">Wednesday</option>
-                <option value="4">Thursday</option>
-                <option value="5">Friday</option>
-              </select>
+                {isSavingSat ? "Saving..." : "Add Working Saturday"}
+              </button>
             </div>
+          </form>
+        )}
 
-            <div className="form-field">
-              <label className="form-label" htmlFor="ws-mode-select">
-                Type
-              </label>
-              <select
-                id="ws-mode-select"
-                className="form-input"
-                value={satMode}
-                onChange={(e) => setSatMode(e.target.value)}
-              >
-                <option value="REGULAR">Regular Working Saturday</option>
-                <option value="CEP_ONLY">
-                  Special CEP-Only Saturday — CEP Faculty &amp; Sections Only,
-                  ends 3:10 PM
-                </option>
-              </select>
-            </div>
-
-            <div className="form-field">
-              <label className="form-label" htmlFor="ws-note-input">
-                Note (Optional)
-              </label>
-              <input
-                id="ws-note-input"
-                type="text"
-                className="form-input"
-                value={satNote}
-                onChange={(e) => setSatNote(e.target.value)}
-                placeholder="e.g., Extra CEP revision day"
-                maxLength={120}
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={isSavingSat}
-            >
-              {isSavingSat ? "Saving..." : "Add Working Saturday"}
-            </button>
-          </div>
-        </form>
-
-        <div style={{ marginTop: "1.25rem" }}>
+        <div style={{ marginTop: isSuperAdmin ? "1.25rem" : 0 }}>
           {isLoadingSaturdays ? (
             <p className="muted-text">Loading working Saturdays...</p>
           ) : workingSaturdays.length === 0 ? (
@@ -515,7 +529,7 @@ export default function TimetableSetupPage() {
                     <th>Follows Weekday</th>
                     <th>Mode</th>
                     <th>Note</th>
-                    <th>Action</th>
+                    {isSuperAdmin && <th>Action</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -539,31 +553,33 @@ export default function TimetableSetupPage() {
                         </span>
                       </td>
                       <td>{ws.note || "—"}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-danger-outline"
-                          onClick={async () => {
-                            setSatError("");
-                            setSatSuccess("");
-                            try {
-                              await deleteWorkingSaturday(ws.id);
-                              setSatSuccess(
-                                `Removed Working Saturday ${ws.sat_date}.`
-                              );
-                              await loadWorkingSaturdays();
-                              await loadWeeklyGrid();
-                            } catch (err) {
-                              setSatError(
-                                err.message ||
-                                  "Failed to delete Working Saturday."
-                              );
-                            }
-                          }}
-                        >
-                          Delete
-                        </button>
-                      </td>
+                      {isSuperAdmin && (
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-danger-outline"
+                            onClick={async () => {
+                              setSatError("");
+                              setSatSuccess("");
+                              try {
+                                await deleteWorkingSaturday(ws.id);
+                                setSatSuccess(
+                                  `Removed Working Saturday ${ws.sat_date}.`
+                                );
+                                await loadWorkingSaturdays();
+                                await loadWeeklyGrid();
+                              } catch (err) {
+                                setSatError(
+                                  err.message ||
+                                    "Failed to delete Working Saturday."
+                                );
+                              }
+                            }}
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -702,126 +718,140 @@ export default function TimetableSetupPage() {
       </section>
 
       {/* 3. Master Timetable CSV Import / Smart Paste */}
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="card-title">Master Timetable CSV Import</h2>
-            <p className="card-subtitle">
-              Upload a CSV or paste Excel rows to validate and replace all
-              master timetable slots.
-            </p>
-          </div>
-        </div>
-
-        <form className="form-stack" onSubmit={handleCsvUpload}>
-          {uploadError && (
-            <div className="alert-error" role="alert">
-              {uploadError}
+      {isSuperAdmin ? (
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Master Timetable CSV Import</h2>
+              <p className="card-subtitle">
+                Upload a CSV or paste Excel rows to validate and replace all
+                master timetable slots.
+              </p>
             </div>
-          )}
-          {uploadSuccess && (
-            <div className="alert-success" role="status">
-              {uploadSuccess}
+          </div>
+
+          <form className="form-stack" onSubmit={handleCsvUpload}>
+            {uploadError && (
+              <div className="alert-error" role="alert">
+                {uploadError}
+              </div>
+            )}
+            {uploadSuccess && (
+              <div className="alert-success" role="status">
+                {uploadSuccess}
+              </div>
+            )}
+
+            <div className="form-field">
+              <label className="form-label" htmlFor="timetable-csv-input">
+                Timetable CSV File
+              </label>
+              <input
+                ref={fileInputRef}
+                id="timetable-csv-input"
+                type="file"
+                accept=".csv,text/csv"
+                className="form-input"
+                onChange={(e) => {
+                  setSelectedFile(e.target.files?.[0] || null);
+                  setUploadError("");
+                  setUploadSuccess("");
+                }}
+              />
+              <span className="muted-text">
+                Columns: teacher_email, day_of_week (1-5), period_number (1-11),
+                grade, section, subject, is_instructional (1 or 0)
+              </span>
             </div>
-          )}
 
-          <div className="form-field">
-            <label className="form-label" htmlFor="timetable-csv-input">
-              Timetable CSV File
-            </label>
-            <input
-              ref={fileInputRef}
-              id="timetable-csv-input"
-              type="file"
-              accept=".csv,text/csv"
-              className="form-input"
-              onChange={(e) => {
-                setSelectedFile(e.target.files?.[0] || null);
-                setUploadError("");
-                setUploadSuccess("");
-              }}
-            />
-            <span className="muted-text">
-              Columns: teacher_email, day_of_week (1-5), period_number (1-11),
-              grade, section, subject, is_instructional (1 or 0)
-            </span>
-          </div>
+            <div className="button-row">
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={isUploading || isPasting}
+              >
+                {isUploading ? "Importing..." : "Upload & Import CSV"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleDownloadSample}
+                disabled={isUploading || isPasting}
+              >
+                Download Sample CSV
+              </button>
+            </div>
+          </form>
 
-          <div className="button-row">
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={isUploading || isPasting}
-            >
-              {isUploading ? "Importing..." : "Upload & Import CSV"}
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={handleDownloadSample}
-              disabled={isUploading || isPasting}
-            >
-              Download Sample CSV
-            </button>
+          <div
+            style={{
+              marginTop: "1.25rem",
+              paddingTop: "1rem",
+              borderTop: "1px solid var(--border)",
+            }}
+          >
+            <div className="form-field">
+              <label className="form-label" htmlFor="timetable-paste-input">
+                Smart Paste (TSV / CSV from Excel)
+              </label>
+              <textarea
+                id="timetable-paste-input"
+                className="form-input"
+                rows={4}
+                value={pasteText}
+                onChange={(e) => {
+                  setPasteText(e.target.value);
+                  setUploadError("");
+                  setUploadSuccess("");
+                }}
+                placeholder="Paste tab-separated or comma-separated rows with header row..."
+              />
+            </div>
+            <div style={{ marginTop: "0.65rem" }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={isPasting || isUploading || !pasteText.trim()}
+                onClick={async () => {
+                  setUploadError("");
+                  setUploadSuccess("");
+                  setIsPasting(true);
+                  try {
+                    const res = await importMasterTimetableText(pasteText);
+                    setUploadSuccess(
+                      res.message || `Imported ${res.imported_count} slots.`
+                    );
+                    setPasteText("");
+                    await loadMasterTimetable();
+                    await loadOptions();
+                    await loadWeeklyGrid();
+                  } catch (err) {
+                    setUploadError(
+                      err.message || "Failed to import pasted timetable data."
+                    );
+                  } finally {
+                    setIsPasting(false);
+                  }
+                }}
+              >
+                {isPasting ? "Importing..." : "Import Pasted Data"}
+              </button>
+            </div>
           </div>
-        </form>
-
-        <div
-          style={{
-            marginTop: "1.25rem",
-            paddingTop: "1rem",
-            borderTop: "1px solid var(--border)",
-          }}
-        >
-          <div className="form-field">
-            <label className="form-label" htmlFor="timetable-paste-input">
-              Smart Paste (TSV / CSV from Excel)
-            </label>
-            <textarea
-              id="timetable-paste-input"
-              className="form-input"
-              rows={4}
-              value={pasteText}
-              onChange={(e) => {
-                setPasteText(e.target.value);
-                setUploadError("");
-                setUploadSuccess("");
-              }}
-              placeholder="Paste tab-separated or comma-separated rows with header row..."
-            />
+        </section>
+      ) : (
+        <section className="card">
+          <div className="card-header" style={{ marginBottom: 0 }}>
+            <div>
+              <h2 className="card-title">Master Timetable CSV Import</h2>
+              <p className="card-subtitle">
+                Read-only: Super Admin access required to modify calendar or
+                master timetable.
+              </p>
+            </div>
           </div>
-          <div style={{ marginTop: "0.65rem" }}>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={isPasting || isUploading || !pasteText.trim()}
-              onClick={async () => {
-                setUploadError("");
-                setUploadSuccess("");
-                setIsPasting(true);
-                try {
-                  const res = await importMasterTimetableText(pasteText);
-                  setUploadSuccess(
-                    res.message || `Imported ${res.imported_count} slots.`
-                  );
-                  setPasteText("");
-                  await loadMasterTimetable();
-                  await loadOptions();
-                  await loadWeeklyGrid();
-                } catch (err) {
-                  setUploadError(
-                    err.message || "Failed to import pasted timetable data."
-                  );
-                } finally {
-                  setIsPasting(false);
-                }
-              }}
-            >
-              {isPasting ? "Importing..." : "Import Pasted Data"}
-            </button>
-          </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* Master Timetable Preview (Collapsed by Default) */}
       <section className="card">

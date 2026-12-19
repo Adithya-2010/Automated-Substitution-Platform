@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import sqlite3
 import time
 from typing import Any
@@ -14,6 +15,13 @@ SECRET_KEY = os.environ.get("AUTH_SECRET_KEY", "dev-secret-change-in-production"
 TOKEN_TTL_SECONDS = 60 * 60 * 24  # 24 hours
 
 _bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def hash_password(plain_password: str) -> str:
+    """Create a salted SHA-256 password hash (`salt$digest`)."""
+    salt = secrets.token_hex(16)
+    digest = hashlib.sha256(f"{salt}:{plain_password}".encode("utf-8")).hexdigest()
+    return f"{salt}${digest}"
 
 
 def verify_password(plain_password: str, stored_hash: str) -> bool:
@@ -123,7 +131,7 @@ def make_auth_dependencies(get_db):
             raise _unauthorized("Invalid or expired token")
 
         row = db.execute(
-            "SELECT id, email, full_name, role FROM users WHERE id = ?;",
+            "SELECT id, email, full_name, role, COALESCE(is_super_admin, 0) AS is_super_admin FROM users WHERE id = ?;",
             (payload["sub"],),
         ).fetchone()
         if row is None:
@@ -134,6 +142,7 @@ def make_auth_dependencies(get_db):
             "name": row["full_name"],
             "email": row["email"],
             "role": row["role"],
+            "is_super_admin": bool(row["is_super_admin"]),
         }
 
     def require_admin(
@@ -143,6 +152,16 @@ def make_auth_dependencies(get_db):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Admin access required",
+            )
+        return current_user
+
+    def require_super_admin(
+        current_user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        if current_user["role"] != "ADMIN" or not current_user.get("is_super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Super Admin access required.",
             )
         return current_user
 
@@ -156,4 +175,4 @@ def make_auth_dependencies(get_db):
             )
         return current_user
 
-    return get_current_user, require_admin, require_teacher
+    return get_current_user, require_admin, require_super_admin, require_teacher
