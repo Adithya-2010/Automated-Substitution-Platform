@@ -23,21 +23,16 @@ from auth import (
 
 # Load backend/.env at module startup
 ENV_PATH = Path(__file__).resolve().parent / ".env"
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv(ENV_PATH)
-except ImportError:
-    if ENV_PATH.exists():
-        for _raw_line in ENV_PATH.read_text(encoding="utf-8").splitlines():
-            _line = _raw_line.strip()
-            if not _line or _line.startswith("#") or "=" not in _line:
-                continue
-            _key, _value = _line.split("=", 1)
-            _key = _key.strip()
-            _value = _value.strip().strip('"').strip("'")
-            if _key:
-                os.environ.setdefault(_key, _value)
+if ENV_PATH.exists():
+    for _raw_line in ENV_PATH.read_text(encoding="utf-8").splitlines():
+        _line = _raw_line.strip()
+        if not _line or _line.startswith("#") or "=" not in _line:
+            continue
+        _key, _value = _line.split("=", 1)
+        _key = _key.strip()
+        _value = _value.strip().strip('"').strip("'")
+        if _key:
+            os.environ.setdefault(_key, _value)
 
 EMAIL_ENABLED = os.environ.get("EMAIL_ENABLED", "false").strip().lower() == "true"
 EMAIL_OVERRIDE_TO = os.environ.get("EMAIL_OVERRIDE_TO", "").strip()

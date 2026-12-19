@@ -30,34 +30,44 @@ def seed_engine_settings(conn) -> None:
 
 
 ACCOUNTS = [
-    ("admin@school.edu", "admin123", "School Administrator", "ADMIN", 0, "Administration"),
+    ("admin@school.edu", "admin123", "School Administrator", "ADMIN", 0, "Administration", 1),
+    ("coordinator@school.edu", "admin123", "Substitution Coordinator", "ADMIN", 0, "Administration", 0),
     # 6 CEP-Qualified Teachers (is_cep_qualified = 1)
-    ("teacher1@school.edu", "teacher123", "Aarav Sharma", "TEACHER", 1, "Mathematics"),
-    ("teacher2@school.edu", "teacher123", "Priya Nair", "TEACHER", 1, "Physics"),
-    ("teacher3@school.edu", "teacher123", "Vikram Rao", "TEACHER", 1, "Chemistry"),
-    ("teacher4@school.edu", "teacher123", "Ananya Sen", "TEACHER", 1, "Biology"),
-    ("teacher5@school.edu", "teacher123", "Kabir Patel", "TEACHER", 1, "Computer Science"),
-    ("teacher6@school.edu", "teacher123", "Sneha Kulkarni", "TEACHER", 1, "Economics"),
+    ("teacher1@school.edu", "teacher123", "Aarav Sharma", "TEACHER", 1, "Mathematics", 0),
+    ("teacher2@school.edu", "teacher123", "Priya Nair", "TEACHER", 1, "Physics", 0),
+    ("teacher3@school.edu", "teacher123", "Vikram Rao", "TEACHER", 1, "Chemistry", 0),
+    ("teacher4@school.edu", "teacher123", "Ananya Sen", "TEACHER", 1, "Biology", 0),
+    ("teacher5@school.edu", "teacher123", "Kabir Patel", "TEACHER", 1, "Computer Science", 0),
+    ("teacher6@school.edu", "teacher123", "Sneha Kulkarni", "TEACHER", 1, "Economics", 0),
     # 6 Regular Senior Faculty (is_cep_qualified = 0)
-    ("teacher7@school.edu", "teacher123", "Rohan Verma", "TEACHER", 0, "English"),
-    ("teacher8@school.edu", "teacher123", "Meera Iyer", "TEACHER", 0, "Mathematics"),
-    ("teacher9@school.edu", "teacher123", "Arjun Menon", "TEACHER", 0, "Physics"),
-    ("teacher10@school.edu", "teacher123", "Divya Kapoor", "TEACHER", 0, "Chemistry"),
-    ("teacher11@school.edu", "teacher123", "Siddharth Joshi", "TEACHER", 0, "Biology"),
-    ("teacher12@school.edu", "teacher123", "Neha Desai", "TEACHER", 0, "Economics"),
+    ("teacher7@school.edu", "teacher123", "Rohan Verma", "TEACHER", 0, "English", 0),
+    ("teacher8@school.edu", "teacher123", "Meera Iyer", "TEACHER", 0, "Mathematics", 0),
+    ("teacher9@school.edu", "teacher123", "Arjun Menon", "TEACHER", 0, "Physics", 0),
+    ("teacher10@school.edu", "teacher123", "Divya Kapoor", "TEACHER", 0, "Chemistry", 0),
+    ("teacher11@school.edu", "teacher123", "Siddharth Joshi", "TEACHER", 0, "Biology", 0),
+    ("teacher12@school.edu", "teacher123", "Neha Desai", "TEACHER", 0, "Economics", 0),
 ]
 
 
 def seed_users(conn) -> dict[str, int]:
-    """Insert demo admin and 12 teacher accounts idempotently and return email -> id map."""
-    for email, password, full_name, role, is_cep_qualified, department in ACCOUNTS:
+    """Insert demo admin (Super Admin + Coordinator) and 12 teacher accounts idempotently."""
+    for (
+        email,
+        password,
+        full_name,
+        role,
+        is_cep_qualified,
+        department,
+        is_super_admin,
+    ) in ACCOUNTS:
         norm_email = email.strip().lower()
         conn.execute(
             """
             INSERT OR IGNORE INTO users (
-                email, password_hash, full_name, role, is_cep_qualified, department
+                email, password_hash, full_name, role,
+                is_cep_qualified, department, is_super_admin
             )
-            VALUES (?, ?, ?, ?, ?, ?);
+            VALUES (?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 norm_email,
@@ -66,6 +76,7 @@ def seed_users(conn) -> dict[str, int]:
                 role,
                 is_cep_qualified,
                 department,
+                is_super_admin,
             ),
         )
         conn.execute(
@@ -73,10 +84,11 @@ def seed_users(conn) -> dict[str, int]:
             UPDATE users
             SET full_name = ?,
                 is_cep_qualified = ?,
-                department = ?
+                department = ?,
+                is_super_admin = ?
             WHERE email = ?;
             """,
-            (full_name, is_cep_qualified, department, norm_email),
+            (full_name, is_cep_qualified, department, is_super_admin, norm_email),
         )
 
     rows = conn.execute("SELECT id, email FROM users;").fetchall()
@@ -278,12 +290,19 @@ def seed_database() -> None:
         conn.close()
 
     print("\n=== Seeded Accounts ===")
-    print(f"{'Email':<22} {'Password':<12} {'Role':<8} {'Department':<18} {'CEP'}")
-    print("-" * 72)
-    for email, password, _name, role, is_cep, dept in ACCOUNTS:
+    print(f"{'Email':<24} {'Password':<12} {'Tier':<12} {'Department':<18} {'CEP'}")
+    print("-" * 76)
+    for email, password, _name, role, is_cep, dept, is_super in ACCOUNTS:
         cep_label = "YES" if is_cep else "NO"
-        print(f"{email:<22} {password:<12} {role:<8} {dept:<18} {cep_label}")
-    print("-" * 72)
+        tier_label = (
+            "SUPER ADMIN"
+            if role == "ADMIN" and is_super == 1
+            else "COORDINATOR"
+            if role == "ADMIN"
+            else "TEACHER"
+        )
+        print(f"{email:<24} {password:<12} {tier_label:<12} {dept:<18} {cep_label}")
+    print("-" * 76)
     print(f"Upcoming Holiday:        {holiday_dt} (Founder's Day)")
     print(f"Regular Working Sat:     {reg_sat_dt} (Follows Monday)")
     print(f"CEP-Only Working Sat:    {cep_sat_dt} (Follows Wednesday)")
