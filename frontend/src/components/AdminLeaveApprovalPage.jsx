@@ -279,6 +279,67 @@ export default function AdminLeaveApprovalPage() {
                     <span>{item.reason || "No reason provided"}</span>
                   </div>
 
+                  {item.proposed_subs && item.proposed_subs.length > 0 && (
+                    <div
+                      style={{
+                        marginTop: "0.5rem",
+                        padding: "0.65rem 0.8rem",
+                        borderRadius: "8px",
+                        backgroundColor: "var(--bg-subtle)",
+                        border: "1px solid var(--border-color)",
+                      }}
+                    >
+                      <div
+                        style={{
+                          fontSize: "0.82rem",
+                          fontWeight: 700,
+                          marginBottom: "0.4rem",
+                        }}
+                      >
+                        Teacher-Proposed Substitutes (overrides engine if free)
+                      </div>
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "0.35rem",
+                          fontSize: "0.84rem",
+                        }}
+                      >
+                        {item.proposed_subs.map((ps) => (
+                          <div
+                            key={`${item.id}-ps-${ps.period_number}`}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "0.5rem",
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            <span>
+                              <strong>P{ps.period_number}</strong> ({ps.grade} -{" "}
+                              {ps.section}):{" "}
+                              <strong>{ps.recommended_teacher_name}</strong>
+                            </span>
+                            {!ps.available ? (
+                              <span className="badge badge-rejected">
+                                Conflict: {ps.warnings.join(", ")} (will fallback)
+                              </span>
+                            ) : ps.warnings.length > 0 ? (
+                              <span className="badge badge-pending">
+                                ⚠ {ps.warnings.join(", ")}
+                              </span>
+                            ) : (
+                              <span className="badge badge-approved">
+                                Clear
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {isUnplanned ? (
                     <div className="button-row">
                       <button

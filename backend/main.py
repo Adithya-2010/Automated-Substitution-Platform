@@ -252,6 +252,12 @@ class HolidayCreate(BaseModel):
     label: str | None = None
 
 
+class ProposedSubItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    period_number: int
+    recommended_teacher_id: int | None = None
+
 class LeaveCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -267,6 +273,7 @@ class LeaveCreate(BaseModel):
     start_period: int | None = None
     end_period: int | None = None
     reason: str | None = None
+    proposed_subs: list[ProposedSubItem] | None = None
 
 
 class LeaveReviewRequest(BaseModel):
@@ -1547,6 +1554,150 @@ def _serialize_leave_row(row: sqlite3.Row) -> dict:
     data["end_period"] = ep
     return data
 
+def _evaluate_proposed_teacher(
+    db: sqlite3.Connection,
+    sub_date: str,
+    day_of_week: int,
+    period_number: int,
+    absent_teacher_id: int,
+    proposed_teacher_id: int,
+    grade: str,
+    section: str,
+    sat_mode: str | None,
+    slot_is_cep: bool,
+    settings: dict,
+    exclude_sub_id: int | None = None,
+) -> dict:
+    """Validate a teacher-proposed substitute. Returns hard availability + soft cap/CEP warnings."""
+    teacher = db.execute(
+        "SELECT id, full_name, email, role, COALESCE(is_cep_qualified, 0) AS is_cep_qualified FROM users WHERE id = ?;",
+        (proposed_teacher_id,),
+    ).fetchone()
+    if teacher is None or teacher["role"] != "TEACHER":
+        return {"available": False, "warnings": ["Selected user is not a valid teacher"], "name": "Unknown"}
+
+    if teacher["id"] == absent_teacher_id:
+        return {"available": False, "warnings": ["Cannot propose yourself"], "name": teacher["full_name"]}
+
+    # Hard conflicts (cannot double-book)
+    for lr in db.execute(
+        "SELECT leave_type, start_period, end_period FROM leave_requests WHERE teacher_id = ? AND start_date = ? AND status IN ('APPROVED', 'AUTO_ACTIVE');",
+        (proposed_teacher_id, sub_date),
+    ).fetchall():
+        if period_number in _periods_for_leave_row(lr):
+            return {"available": False, "warnings": ["On leave during this period"], "name": teacher["full_name"]}
+
+    regular_periods = {
+        r["period_number"]
+        for r in db.execute(
+            "SELECT period_number FROM master_timetable_slots WHERE teacher_id = ? AND day_of_week = ?;",
+            (proposed_teacher_id, day_of_week),
+        ).fetchall()
+    }
+    if period_number in regular_periods:
+        return {"available": False, "warnings": ["Already teaching a regular class"], "name": teacher["full_name"]}
+
+    sub_q = "SELECT period_number FROM substitutions WHERE sub_date = ? AND substitute_teacher_id = ? AND status IN ('ASSIGNED', 'ACKNOWLEDGED')"
+    sub_p: list = [sub_date, proposed_teacher_id]
+    if exclude_sub_id is not None:
+        sub_q += " AND id != ?"
+        sub_p.append(exclude_sub_id)
+    subs_today = {r["period_number"] for r in db.execute(sub_q, sub_p).fetchall()}
+    if period_number in subs_today:
+        return {"available": False, "warnings": ["Already covering another substitution"], "name": teacher["full_name"]}
+
+    # Soft warnings (still allowed; Admin gets warned)
+    warnings: list[str] = []
+    is_cep_qual = teacher["is_cep_qualified"] == 1
+    if (slot_is_cep or sat_mode == "CEP_ONLY") and not is_cep_qual:
+        warnings.append("Non-CEP teacher for CEP slot")
+
+    week_start, week_end = _get_week_bounds(dt_date.fromisoformat(sub_date))
+    wq = """
+        SELECT COUNT(*) AS cnt FROM substitutions
+        WHERE substitute_teacher_id = ? AND status IN ('ASSIGNED', 'ACKNOWLEDGED')
+          AND COALESCE(is_class_request, 0) = 0 AND sub_date BETWEEN ? AND ?
+    """
+    wp: list = [proposed_teacher_id, week_start, week_end]
+    if exclude_sub_id is not None:
+        wq += " AND id != ?"
+        wp.append(exclude_sub_id)
+    weekly_count = db.execute(wq, wp).fetchone()["cnt"]
+    if weekly_count >= settings["max_weekly_subs"]:
+        warnings.append(f"Weekly cap reached ({weekly_count}/{settings['max_weekly_subs']})")
+
+    if _would_exceed_consecutive(regular_periods | subs_today, period_number, settings["max_consecutive_periods"]):
+        warnings.append(f"Consecutive limit exceeded ({settings['max_consecutive_periods']}+)")
+
+    return {
+        "available": True,
+        "warnings": warnings,
+        "name": teacher["full_name"],
+        "is_cep_qualified": is_cep_qual,
+        "weekly_sub_count": weekly_count,
+    }
+
+
+def _serialize_leave_with_proposed(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
+    """Serialize a leave_requests row with its per-period proposed substitutes and live warnings."""
+    data = _serialize_leave_row(row)
+    items = db.execute(
+        """
+        SELECT
+            lpi.id,
+            lpi.period_number,
+            lpi.master_slot_id,
+            lpi.recommended_teacher_id,
+            u.full_name AS recommended_teacher_name,
+            m.grade,
+            m.section,
+            m.subject,
+            COALESCE(m.is_cep, 0) AS is_cep
+        FROM leave_period_items lpi
+        JOIN master_timetable_slots m ON m.id = lpi.master_slot_id
+        LEFT JOIN users u ON u.id = lpi.recommended_teacher_id
+        WHERE lpi.leave_request_id = ? AND lpi.recommended_teacher_id IS NOT NULL
+        ORDER BY lpi.period_number ASC;
+        """,
+        (data["id"],),
+    ).fetchall()
+
+    proposed_subs: list[dict] = []
+    if items:
+        target_date = dt_date.fromisoformat(data["start_date"])
+        ctx = _resolve_date_context(db, target_date)
+        settings = dict(_ensure_engine_settings_row(db))
+        day_of_week = ctx["effective_dow"] or target_date.isoweekday()
+
+        for it in items:
+            slot_is_cep = _compute_is_cep(it["period_number"], it["grade"], it["section"], it["is_cep"]) == 1
+            check = _evaluate_proposed_teacher(
+                db=db,
+                sub_date=data["start_date"],
+                day_of_week=day_of_week,
+                period_number=it["period_number"],
+                absent_teacher_id=data["teacher_id"],
+                proposed_teacher_id=it["recommended_teacher_id"],
+                grade=it["grade"],
+                section=it["section"],
+                sat_mode=ctx["sat_mode"],
+                slot_is_cep=slot_is_cep,
+                settings=settings,
+            )
+            proposed_subs.append(
+                {
+                    "period_number": it["period_number"],
+                    "grade": it["grade"],
+                    "section": it["section"],
+                    "subject": it["subject"],
+                    "recommended_teacher_id": it["recommended_teacher_id"],
+                    "recommended_teacher_name": it["recommended_teacher_name"] or check["name"],
+                    "available": check["available"],
+                    "warnings": check["warnings"],
+                }
+            )
+    data["proposed_subs"] = proposed_subs
+    return data
 
 def _validate_leave_working_day(
     db: sqlite3.Connection, target_date: dt_date, teacher_id: int
@@ -1569,6 +1720,78 @@ def _validate_leave_working_day(
             )
     return ctx["date"]
 
+@app.get("/api/leaves/proposed-sub-options")
+def get_proposed_sub_options(
+    date: str = Query(...),
+    start_period: int = Query(default=1),
+    end_period: int = Query(default=11),
+    current_user: dict = Depends(require_teacher),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """Return the teacher's instructional periods for a date with candidate substitutes and warnings."""
+    target_date = _parse_iso_date(date)
+    date_str = _validate_leave_working_day(db, target_date, current_user["id"])
+    ctx = _resolve_date_context(db, target_date)
+    day_of_week = ctx["effective_dow"]
+    sat_mode = ctx["sat_mode"]
+    settings = dict(_ensure_engine_settings_row(db))
+
+    slots = db.execute(
+        """
+        SELECT id, period_number, grade, section, subject, COALESCE(is_cep, 0) AS is_cep
+        FROM master_timetable_slots
+        WHERE teacher_id = ? AND day_of_week = ? AND is_instructional = 1
+          AND period_number BETWEEN ? AND ?
+        ORDER BY period_number ASC;
+        """,
+        (current_user["id"], day_of_week, start_period, end_period),
+    ).fetchall()
+
+    result = []
+    for slot in slots:
+        slot_is_cep = _compute_is_cep(slot["period_number"], slot["grade"], slot["section"], slot["is_cep"]) == 1
+        if sat_mode == "CEP_ONLY" and (slot["period_number"] > 9 or not slot_is_cep):
+            continue
+
+        candidates = _evaluate_candidates_for_slot(
+            db=db,
+            sub_date=date_str,
+            day_of_week=day_of_week,
+            period_number=slot["period_number"],
+            absent_teacher_id=current_user["id"],
+            grade=slot["grade"],
+            section=slot["section"],
+            settings=settings,
+            sat_mode=sat_mode,
+            is_cep_slot=slot_is_cep,
+            subject=slot["subject"],
+            include_over_cap=True,
+        )
+        # Keep only warnings relevant to choosing a proposed sub
+        options = [
+            {
+                "teacher_id": c["teacher_id"],
+                "full_name": c["full_name"],
+                "is_cep_qualified": c["is_cep_qualified"],
+                "weekly_sub_count": c["weekly_sub_count"],
+                "is_over_cap": c["is_over_cap"],
+                "warnings": [t for t in c["tags"] if "Cap Reached" in t or "Consecutive" in t or "Non-CEP" in t],
+            }
+            for c in candidates
+        ]
+        result.append(
+            {
+                "master_slot_id": slot["id"],
+                "period_number": slot["period_number"],
+                "grade": slot["grade"],
+                "section": slot["section"],
+                "subject": slot["subject"],
+                "is_cep": slot_is_cep,
+                "candidates": options,
+            }
+        )
+
+    return {"date": date_str, "periods": result}
 
 @app.post("/api/leaves", status_code=status.HTTP_201_CREATED)
 def create_leave_request(
@@ -1656,6 +1879,31 @@ def create_leave_request(
             created_at,
         ),
     )
+    
+    leave_id = cursor.lastrowid
+    if payload.proposed_subs:
+        ctx = _resolve_date_context(db, target_date)
+        dow = ctx["effective_dow"]
+        slots_by_period = {
+            r["period_number"]: r["id"]
+            for r in db.execute(
+                "SELECT id, period_number FROM master_timetable_slots WHERE teacher_id = ? AND day_of_week = ? AND is_instructional = 1;",
+                (current_user["id"], dow),
+            ).fetchall()
+        }
+        for item in payload.proposed_subs:
+            if item.recommended_teacher_id is None:
+                continue
+            slot_id = slots_by_period.get(item.period_number)
+            if slot_id is not None and sp <= item.period_number <= ep:
+                db.execute(
+                    """
+                    INSERT INTO leave_period_items (leave_request_id, leave_date, period_number, master_slot_id, recommended_teacher_id)
+                    VALUES (?, ?, ?, ?, ?);
+                    """,
+                    (leave_id, date_str, item.period_number, slot_id, item.recommended_teacher_id),
+                )
+    
     notify_all_admins(
         db=db,
         title="New Leave Request",
@@ -1668,7 +1916,7 @@ def create_leave_request(
         "SELECT * FROM leave_requests WHERE id = ?;",
         (cursor.lastrowid,),
     ).fetchone()
-    return _serialize_leave_row(created)
+    return _serialize_leave_with_proposed(db, created)
 
 
 @app.post("/api/leaves/unplanned", status_code=status.HTTP_201_CREATED)
@@ -1815,7 +2063,7 @@ def get_my_leaves(
         """,
         (current_user["id"],),
     ).fetchall()
-    return [_serialize_leave_row(row) for row in rows]
+    return [_serialize_leave_with_proposed(db, row) for row in rows]
 
 
 @app.get("/api/leaves")
@@ -1848,7 +2096,7 @@ def list_all_leaves(
 
     base_query += " ORDER BY lr.start_date DESC, lr.id DESC;"
     rows = db.execute(base_query, params).fetchall()
-    return [_serialize_leave_row(row) for row in rows]
+    return [_serialize_leave_with_proposed(db, row) for row in rows]
 
 
 @app.patch("/api/leaves/{leave_id}/review")
@@ -1924,7 +2172,7 @@ def review_leave_request(
         """,
         (leave_id,),
     ).fetchone()
-    return _serialize_leave_row(updated)
+    return _serialize_leave_with_proposed(db, updated)
 
 
 @app.patch("/api/leaves/{leave_id}/ack")
@@ -1979,7 +2227,7 @@ def toggle_leave_audit_ack(
         """,
         (leave_id,),
     ).fetchone()
-    return _serialize_leave_row(updated)
+    return _serialize_leave_with_proposed(db, updated)
 
 
 @app.post("/api/class-requests", status_code=status.HTTP_201_CREATED)
@@ -2664,38 +2912,86 @@ def generate_substitutions_for_leave(
             continue
 
         existing_id = existing["id"] if existing is not None else None
-        candidates = _evaluate_candidates_for_slot(
-            db=db,
-            sub_date=sub_date,
-            day_of_week=day_of_week,
-            period_number=slot["period_number"],
-            absent_teacher_id=leave["teacher_id"],
-            grade=slot["grade"],
-            section=slot["section"],
-            settings=settings,
-            exclude_sub_id=existing_id,
-            sat_mode=sat_mode,
-            is_cep_slot=slot_is_cep,
-            subject=slot["subject"],
-        )
 
-        if candidates:
-            best = candidates[0]
-            sub_teacher_id = best["teacher_id"]
-            sub_status = "ASSIGNED"
-            sub_score = best["score"]
-            sub_breakdown = best["score_breakdown"]
-            sub_is_class_request = 1 if best["has_class_request"] else 0
-        else:
-            sub_teacher_id = None
-            sub_status = "UNCOVERED"
-            sub_score = None
-            sub_breakdown = (
-                "No free CEP-qualified faculty on campus"
-                if sat_mode == "CEP_ONLY"
-                else "No eligible teachers available within workload limits"
+        proposed_row = db.execute(
+            """
+            SELECT recommended_teacher_id
+            FROM leave_period_items
+            WHERE leave_request_id = ? AND master_slot_id = ? AND recommended_teacher_id IS NOT NULL
+            LIMIT 1;
+            """,
+            (leave_id, slot["id"]),
+        ).fetchone()
+
+        proposed_fallback_note = ""
+        assigned_via_proposed = False
+        if proposed_row is not None:
+            proposed_tid = proposed_row["recommended_teacher_id"]
+            check = _evaluate_proposed_teacher(
+                db=db,
+                sub_date=sub_date,
+                day_of_week=day_of_week,
+                period_number=slot["period_number"],
+                absent_teacher_id=leave["teacher_id"],
+                proposed_teacher_id=proposed_tid,
+                grade=slot["grade"],
+                section=slot["section"],
+                sat_mode=sat_mode,
+                slot_is_cep=slot_is_cep,
+                settings=settings,
+                exclude_sub_id=existing_id,
             )
-            sub_is_class_request = 0
+            if check["available"]:
+                sub_teacher_id = proposed_tid
+                sub_status = "ASSIGNED"
+                sub_score = None
+                warn_str = (
+                    f" [⚠ {'; '.join(check['warnings'])}]"
+                    if check["warnings"]
+                    else ""
+                )
+                sub_breakdown = f"Teacher-Proposed Sub (Overrides Auto-Engine){warn_str}"
+                sub_is_class_request = 0
+                assigned_via_proposed = True
+            else:
+                proposed_fallback_note = (
+                    f" [Proposed sub {check['name']} unavailable: "
+                    f"{'; '.join(check['warnings'])}]"
+                )
+
+        if not assigned_via_proposed:
+            candidates = _evaluate_candidates_for_slot(
+                db=db,
+                sub_date=sub_date,
+                day_of_week=day_of_week,
+                period_number=slot["period_number"],
+                absent_teacher_id=leave["teacher_id"],
+                grade=slot["grade"],
+                section=slot["section"],
+                settings=settings,
+                exclude_sub_id=existing_id,
+                sat_mode=sat_mode,
+                is_cep_slot=slot_is_cep,
+                subject=slot["subject"],
+            )
+
+            if candidates:
+                best = candidates[0]
+                sub_teacher_id = best["teacher_id"]
+                sub_status = "ASSIGNED"
+                sub_score = best["score"]
+                sub_breakdown = best["score_breakdown"] + proposed_fallback_note
+                sub_is_class_request = 1 if best["has_class_request"] else 0
+            else:
+                sub_teacher_id = None
+                sub_status = "UNCOVERED"
+                sub_score = None
+                sub_breakdown = (
+                    "No free CEP-qualified faculty on campus"
+                    if sat_mode == "CEP_ONLY"
+                    else "No eligible teachers available within workload limits"
+                ) + proposed_fallback_note
+                sub_is_class_request = 0
 
         db.execute(
             """

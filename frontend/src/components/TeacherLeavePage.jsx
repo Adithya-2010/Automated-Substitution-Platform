@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
-import { createLeaveRequest, createUnplannedLeave, getMyLeaves } from "../api";
+import {
+  createLeaveRequest,
+  createUnplannedLeave,
+  getMyLeaves,
+  getProposedSubOptions,
+} from "../api";
 import {
   formatLeavePeriodRange,
+  getPeriodInfo,
   PERIOD_SCHEDULE,
 } from "../constants/schedule";
 
@@ -34,6 +40,10 @@ export default function TeacherLeavePage() {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
+  const [proposedOptions, setProposedOptions] = useState([]);
+  const [proposedByPeriod, setProposedByPeriod] = useState({});
+  const [isLoadingProposed, setIsLoadingProposed] = useState(false);
+
   async function loadMyLeaves() {
     setIsLoading(true);
     setLoadError("");
@@ -51,6 +61,40 @@ export default function TeacherLeavePage() {
     loadMyLeaves();
   }, []);
 
+  useEffect(() => {
+    if (mode !== "planned" || !leaveDate) {
+      setProposedOptions([]);
+      setProposedByPeriod({});
+      return;
+    }
+
+    let cancelled = false;
+    const sp = leaveType === "PERIOD_RANGE" ? startPeriod : 1;
+    const ep = leaveType === "PERIOD_RANGE" ? endPeriod : 11;
+    setIsLoadingProposed(true);
+
+    getProposedSubOptions(leaveDate, sp, ep)
+      .then((res) => {
+        if (!cancelled) {
+          setProposedOptions(res?.periods || []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProposedOptions([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoadingProposed(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, leaveDate, leaveType, startPeriod, endPeriod]);
+
   async function handleSubmit(event) {
     event.preventDefault();
     setSubmitError("");
@@ -61,7 +105,20 @@ export default function TeacherLeavePage() {
       const sp = leaveType === "PERIOD_RANGE" ? startPeriod : 1;
       const ep = leaveType === "PERIOD_RANGE" ? endPeriod : 11;
       if (mode === "planned") {
-        await createLeaveRequest(leaveDate, leaveType, reason.trim(), sp, ep);
+        const proposedSubs = Object.entries(proposedByPeriod)
+          .filter(([, teacherId]) => Boolean(teacherId))
+          .map(([periodNumber, teacherId]) => ({
+            period_number: Number(periodNumber),
+            recommended_teacher_id: Number(teacherId),
+          }));
+        await createLeaveRequest(
+          leaveDate,
+          leaveType,
+          reason.trim(),
+          sp,
+          ep,
+          proposedSubs
+        );
         setSubmitSuccess(`Planned leave request submitted for ${leaveDate}.`);
       } else {
         const res = await createUnplannedLeave(
@@ -80,6 +137,8 @@ export default function TeacherLeavePage() {
       setStartPeriod(1);
       setEndPeriod(11);
       setReason("");
+      setProposedByPeriod({});
+      setProposedOptions([]);
       await loadMyLeaves();
     } catch (err) {
       setSubmitError(err.message || "Could not submit leave request.");
@@ -252,6 +311,89 @@ export default function TeacherLeavePage() {
                   ))}
                 </select>
               </div>
+            </div>
+          )}
+
+          {mode === "planned" && leaveDate && (
+            <div className="form-field">
+              <span className="form-label">
+                Proposed Substitutes (Optional — Per Period)
+              </span>
+              {isLoadingProposed ? (
+                <p className="muted-text" style={{ margin: "0.25rem 0" }}>
+                  Loading available substitutes for {leaveDate}...
+                </p>
+              ) : proposedOptions.length === 0 ? (
+                <p className="muted-text" style={{ margin: "0.25rem 0" }}>
+                  No instructional periods scheduled in this range on{" "}
+                  {leaveDate}.
+                </p>
+              ) : (
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Period</th>
+                        <th>Class / Subject</th>
+                        <th>Proposed Substitute</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {proposedOptions.map((p) => {
+                        const pInfo = getPeriodInfo(p.period_number);
+                        return (
+                          <tr key={p.period_number}>
+                            <td>
+                              <strong>Period {p.period_number}</strong>{" "}
+                              {p.is_cep && (
+                                <span className="badge badge-cep">CEP</span>
+                              )}
+                              <div className="period-time-sub">
+                                {pInfo.time}
+                              </div>
+                            </td>
+                            <td>
+                              {p.grade} - {p.section} ({p.subject})
+                            </td>
+                            <td>
+                              <select
+                                className="form-input"
+                                aria-label={`Proposed substitute for Period ${p.period_number}`}
+                                value={proposedByPeriod[p.period_number] || ""}
+                                onChange={(e) =>
+                                  setProposedByPeriod((prev) => ({
+                                    ...prev,
+                                    [p.period_number]: e.target.value,
+                                  }))
+                                }
+                              >
+                                <option value="">
+                                  Auto-assign via engine
+                                </option>
+                                {p.candidates.map((c) => {
+                                  const warnSuffix =
+                                    c.warnings && c.warnings.length > 0
+                                      ? ` — ⚠ ${c.warnings.join(", ")}`
+                                      : "";
+                                  return (
+                                    <option
+                                      key={c.teacher_id}
+                                      value={String(c.teacher_id)}
+                                    >
+                                      {c.full_name}
+                                      {warnSuffix}
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
 

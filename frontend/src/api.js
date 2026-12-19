@@ -179,12 +179,28 @@ export async function getWeeklyTimetable({
   });
 }
 
+export async function getProposedSubOptions(
+  leaveDate,
+  startPeriod = 1,
+  endPeriod = 11
+) {
+  const params = new URLSearchParams({
+    date: leaveDate,
+    start_period: String(startPeriod),
+    end_period: String(endPeriod),
+  });
+  return apiRequest(`/api/leaves/proposed-sub-options?${params.toString()}`, {
+    method: "GET",
+  });
+}
+
 export async function createLeaveRequest(
   leaveDate,
   leaveType,
   reason,
   startPeriod = null,
-  endPeriod = null
+  endPeriod = null,
+  proposedSubs = []
 ) {
   return apiRequest("/api/leaves", {
     method: "POST",
@@ -194,6 +210,7 @@ export async function createLeaveRequest(
       start_period: startPeriod ? Number(startPeriod) : null,
       end_period: endPeriod ? Number(endPeriod) : null,
       reason: reason || null,
+      proposed_subs: proposedSubs.length > 0 ? proposedSubs : null,
     }),
   });
 }
