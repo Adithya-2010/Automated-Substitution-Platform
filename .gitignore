@@ -3,4 +3,5 @@ node_modules/
 backend/substitutions.db*
 __pycache__/
 .env
+backend/.env
 dist/

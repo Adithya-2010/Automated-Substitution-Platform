@@ -1,9 +1,13 @@
 from contextlib import asynccontextmanager
 import csv
 from datetime import date as dt_date, datetime, timedelta, timezone
+from email.message import EmailMessage
 import io
+import os
 from pathlib import Path
+import smtplib
 import sqlite3
+import threading
 from typing import Generator, Literal
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile, status
@@ -11,6 +15,32 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict
 
 from auth import create_access_token, make_auth_dependencies, verify_password
+
+# Load backend/.env at module startup
+ENV_PATH = Path(__file__).resolve().parent / ".env"
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(ENV_PATH)
+except ImportError:
+    if ENV_PATH.exists():
+        for _raw_line in ENV_PATH.read_text(encoding="utf-8").splitlines():
+            _line = _raw_line.strip()
+            if not _line or _line.startswith("#") or "=" not in _line:
+                continue
+            _key, _value = _line.split("=", 1)
+            _key = _key.strip()
+            _value = _value.strip().strip('"').strip("'")
+            if _key:
+                os.environ.setdefault(_key, _value)
+
+EMAIL_ENABLED = os.environ.get("EMAIL_ENABLED", "false").strip().lower() == "true"
+EMAIL_OVERRIDE_TO = os.environ.get("EMAIL_OVERRIDE_TO", "").strip()
+SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.gmail.com").strip()
+SMTP_PORT = int(os.environ.get("SMTP_PORT", "587").strip() or "587")
+SMTP_USER = os.environ.get("SMTP_USER", "").strip()
+SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "").strip()
+SMTP_FROM = os.environ.get("SMTP_FROM", SMTP_USER).strip()
 
 # Resolve SQLite database path relative to this file (backend/substitutions.db)
 DB_PATH = Path(__file__).resolve().parent / "substitutions.db"
@@ -3491,6 +3521,43 @@ def assign_substitution_manually(
     return dict(updated)
 
 
+def _send_email_sync(to_email: str, subject: str, body: str) -> None:
+    """Send a plain-text email via SMTP, skipping silently if unconfigured or disabled."""
+    if (
+        not EMAIL_ENABLED
+        or not to_email
+        or not SMTP_HOST
+        or not SMTP_USER
+        or not SMTP_PASSWORD
+        or SMTP_PASSWORD == "YOUR_16_CHAR_APP_PASSWORD_HERE"
+    ):
+        return
+
+    try:
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = SMTP_FROM or SMTP_USER
+        msg["To"] = to_email
+        msg.set_content(body)
+
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
+            server.starttls()
+            server.login(SMTP_USER, SMTP_PASSWORD)
+            server.send_message(msg)
+    except Exception as exc:
+        print(f"[EMAIL ERROR] Failed to send to {to_email}: {exc}")
+
+
+def send_email_async(to_email: str, subject: str, body: str) -> None:
+    """Dispatch email delivery on a daemon background thread."""
+    thread = threading.Thread(
+        target=_send_email_sync,
+        args=(to_email, subject, body),
+        daemon=True,
+    )
+    thread.start()
+
+
 def create_notification(
     db: sqlite3.Connection,
     user_id: int,
@@ -3498,7 +3565,7 @@ def create_notification(
     message: str,
     notif_type: str = "INFO",
 ) -> None:
-    """Insert an in-app notification for a recipient user."""
+    """Insert an in-app notification for a recipient user and queue an email notification."""
     db.execute(
         """
         INSERT INTO notifications (recipient_id, title, message, notif_type, is_read, created_at)
@@ -3512,6 +3579,19 @@ def create_notification(
             datetime.now(timezone.utc).isoformat(),
         ),
     )
+
+    recipient = db.execute(
+        "SELECT email FROM users WHERE id = ?;",
+        (user_id,),
+    ).fetchone()
+    if recipient is not None and recipient["email"]:
+        intended_email = recipient["email"]
+        target_email = EMAIL_OVERRIDE_TO or intended_email
+        send_email_async(
+            to_email=target_email,
+            subject=f"[Substitution Platform] {title}",
+            body=f"{message}\n\n(Intended recipient: {intended_email})",
+        )
 
 
 def notify_all_admins(
@@ -3530,6 +3610,23 @@ def notify_all_admins(
             message=message,
             notif_type=notif_type,
         )
+
+
+@app.post("/api/notifications/test-email")
+def send_test_email(
+    current_user: dict = Depends(require_admin),
+):
+    """Queue a test email notification to EMAIL_OVERRIDE_TO or the admin's email."""
+    target_email = EMAIL_OVERRIDE_TO or current_user["email"]
+    send_email_async(
+        to_email=target_email,
+        subject="[Substitution Platform] Test Email Notification",
+        body=(
+            "This is a test email from the Automated Substitution Platform.\n\n"
+            f"(Triggered by admin: {current_user['email']})"
+        ),
+    )
+    return {"status": "queued", "to": target_email}
 
 
 @app.get("/api/notifications")
