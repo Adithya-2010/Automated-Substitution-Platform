@@ -2090,3 +2090,34 @@ button {
     grid-template-columns: 1fr;
   }
 }
+
+.nav-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.nav-tab-badge {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background-color: #ef4444;
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  box-shadow: 0 0 0 1.5px var(--bg-surface, #1e2430);
+  pointer-events: none;
+}
+
+.nav-tab-badge-inline {
+  position: static;
+  margin-left: auto;
+  box-shadow: none;
+}

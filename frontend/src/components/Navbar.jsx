@@ -153,6 +153,37 @@ export default function Navbar({
   const visibleUnreadCount = visibleNotifications.filter(
     (n) => n.is_read === 0
   ).length;
+  
+  const unreadNotifications = visibleNotifications.filter((n) => n.is_read === 0);
+
+  const tabBadgeCounts = unreadNotifications.reduce((counts, n) => {
+    const kind = n.notif_type || n.type || "";
+    const title = (n.title || "").toLowerCase();
+
+    if (
+      kind === "LEAVE_SUBMITTED" ||
+      kind === "LEAVE_APPROVED" ||
+      kind === "LEAVE_REJECTED" ||
+      title.includes("leave request") ||
+      title.includes("pending leave") ||
+      title.includes("leave approved") ||
+      title.includes("leave rejected")
+    ) {
+      const targetTab = isAdmin ? "leave-approvals" : "request-leave";
+      counts[targetTab] = (counts[targetTab] || 0) + 1;
+    } else if (kind === "UNPLANNED_LEAVE" || title.includes("unplanned leave")) {
+      counts["leave-approvals"] = (counts["leave-approvals"] || 0) + 1;
+      counts["substitution-board"] = (counts["substitution-board"] || 0) + 1;
+    } else if (kind === "UNCOVERED_SLOT" || title.includes("uncovered")) {
+      counts["substitution-board"] = (counts["substitution-board"] || 0) + 1;
+    } else if (kind === "SUB_ASSIGNED" || title.includes("substitution duty")) {
+      counts["timetable"] = (counts["timetable"] || 0) + 1;
+    } else if (kind === "CLASS_REQUEST_OPEN" || title.includes("class request")) {
+      counts["class-request"] = (counts["class-request"] || 0) + 1;
+    }
+
+    return counts;
+  }, {});
 
   async function loadNotifications() {
     try {
@@ -226,17 +257,28 @@ export default function Navbar({
           </div>
 
           <nav className="navbar-tabs" aria-label="Primary navigation">
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                className={`nav-tab ${activeTab === tab.id ? "active" : ""}`}
-                aria-current={activeTab === tab.id ? "page" : undefined}
-                onClick={() => handleSelectTab(tab.id)}
-              >
-                {tab.label}
-              </button>
-            ))}
+            {tabs.map((tab) => {
+              const count = tabBadgeCounts[tab.id] || 0;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`nav-tab ${activeTab === tab.id ? "active" : ""}`}
+                  aria-current={activeTab === tab.id ? "page" : undefined}
+                  onClick={() => handleSelectTab(tab.id)}
+                >
+                  <span>{tab.label}</span>
+                  {count > 0 && (
+                    <span
+                      className="nav-tab-badge"
+                      aria-label={`${count} unread`}
+                    >
+                      {count > 99 ? "99+" : count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </nav>
 
           <div className="navbar-user">
